@@ -1,3 +1,4 @@
+import Foundation
 import NIOCore
 import NIOSSH
 
@@ -275,7 +276,7 @@ final class SSHWatchedTransportProtection<Name: SSHCipherName>: NIOSSHTransportP
 
     init(initialKeys: NIOSSHSessionKeys) throws {
         guard let implementation = Self.implementation else {
-            throw SSHError.connectionFailed("The cipher \(Name.cipherName) is not available.")
+            throw SSHError.connectionFailed(String(localized: "The cipher \(Name.cipherName) is not available."))
         }
         protection = try implementation.init(initialKeys: initialKeys)
         gate = SSHKeyExchangeGate.receiving

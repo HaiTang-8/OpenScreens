@@ -181,12 +181,14 @@ struct SessionWindow: View {
             let size = session.remoteSize
             guard size.width > 0 else { return session.activeQuality.title }
             return "\(session.activeQuality.title) — \(Int(size.width)) × \(Int(size.height))"
-        case .connecting, .idle: return "Connecting…"
-        case .reconnecting: return "Reconnecting…"
-        case .awaitingCredentials: return "Waiting for sign in"
+        case .connecting, .idle: return String(localized: "Connecting…")
+        case .reconnecting: return String(localized: "Reconnecting…")
+        case .awaitingCredentials: return String(localized: "Waiting for sign in")
         case .awaitingHostKey(let prompt):
-            return prompt.subject == .sshServer ? "Verifying the SSH server" : "Verifying the computer"
-        case .failed: return "Not connected"
+            return prompt.subject == .sshServer
+                ? String(localized: "Verifying the SSH server")
+                : String(localized: "Verifying the computer")
+        case .failed: return String(localized: "Not connected")
         case .ended: return ""
         }
     }

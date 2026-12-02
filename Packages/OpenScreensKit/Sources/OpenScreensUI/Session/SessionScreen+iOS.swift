@@ -510,14 +510,14 @@ private struct ToolbarIcon: View {
 }
 
 private struct ToolbarButton: View {
-    private let title: String
+    private let title: LocalizedStringKey
     private let systemName: String
     private let isActive: Bool
     private let tint: Color?
     private let action: () -> Void
 
     init(
-        _ title: String,
+        _ title: LocalizedStringKey,
         systemName: String,
         isActive: Bool = false,
         tint: Color? = nil,

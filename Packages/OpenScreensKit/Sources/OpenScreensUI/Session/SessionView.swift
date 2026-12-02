@@ -92,7 +92,7 @@ struct StatisticsOverlay: View {
                 if let hardware = statistics.usesHardwareDecoder {
                     // Software means this device cannot decode the stream
                     // in hardware, and nothing else matters as much.
-                    row("Decoder", hardware ? "Hardware" : "Software")
+                    row("Decoder", hardware ? String(localized: "Hardware") : String(localized: "Software"))
                 }
                 if let encryption = statistics.encryption {
                     row("Security", encryption)
@@ -110,7 +110,7 @@ struct StatisticsOverlay: View {
         .onDisappear { session.setStatisticsActive(false) }
     }
 
-    private func row(_ label: String, _ value: String) -> some View {
+    private func row(_ label: LocalizedStringKey, _ value: String) -> some View {
         HStack(spacing: 8) {
             Text(label)
                 .foregroundStyle(.secondary)

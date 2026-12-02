@@ -75,7 +75,7 @@ struct ComputerCard: View {
             }
             .overlay(alignment: .bottomLeading) {
                 if isLive {
-                    StatusPill("Connected", color: .green)
+                    StatusPill(String(localized: "Connected"), color: .green)
                         .glassSurface(in: Capsule())
                         .padding(8)
                 }
@@ -92,8 +92,8 @@ struct ComputerCard: View {
 
     private var accessibilityText: String {
         var parts = [computer.displayName, computer.kind.title, computer.displayAddress]
-        if computer.isFavorite { parts.append("Favorite") }
-        if isLive { parts.append("Connected") }
+        if computer.isFavorite { parts.append(String(localized: "Favorite")) }
+        if isLive { parts.append(String(localized: "Connected")) }
         return parts.joined(separator: ", ")
     }
 }
@@ -126,7 +126,7 @@ struct ComputerRow: View {
             }
             Spacer(minLength: 8)
             if model.sessions.session(for: computer.id)?.isConnected ?? false {
-                StatusPill("Connected", color: .green)
+                StatusPill(String(localized: "Connected"), color: .green)
             } else if let last = computer.lastConnectedAt {
                 Text(last.relativeDescription)
                     .font(.footnote)

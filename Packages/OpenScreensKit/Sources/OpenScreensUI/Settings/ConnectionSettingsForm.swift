@@ -196,8 +196,8 @@ struct ConnectionSettingsForm: View {
 
     private var shortcutsFooter: String {
         kind.isApple
-            ? "With system shortcuts on, combinations such as ⌘Q and ⌘W act on the remote Mac while the pointer is over its screen."
-            : "With ⌘ as Control, familiar shortcuts such as ⌘C and ⌘V work as Ctrl+C and Ctrl+V on the remote computer."
+            ? String(localized: "With system shortcuts on, combinations such as ⌘Q and ⌘W act on the remote Mac while the pointer is over its screen.")
+            : String(localized: "With ⌘ as Control, familiar shortcuts such as ⌘C and ⌘V work as Ctrl+C and Ctrl+V on the remote computer.")
     }
 
     private var privacySection: some View {

@@ -242,7 +242,9 @@ struct ComputerEditor: View {
     }
 
     private func storedPasswordPrompt(kind: CredentialStore.Kind) -> String {
-        !isNew && model.credentials.hasPassword(for: draft.id, kind: kind) ? "Saved" : "Optional"
+        !isNew && model.credentials.hasPassword(for: draft.id, kind: kind)
+            ? String(localized: "Saved")
+            : String(localized: "Optional")
     }
 
     // MARK: - Saving

@@ -164,7 +164,7 @@ struct ShortcutMenuItems: View {
                 }
             }
         }
-        Section(kind.isApple ? "Mac" : kind.title) {
+        Section(kind.isApple ? String(localized: "Mac") : kind.title) {
             ForEach(RemoteShortcut.builtIn(for: kind)) { shortcut in
                 button(for: shortcut, kind: kind)
             }

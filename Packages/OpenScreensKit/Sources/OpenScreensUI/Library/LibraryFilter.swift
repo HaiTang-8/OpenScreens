@@ -15,13 +15,13 @@ public enum LibraryFilter: Hashable, Sendable {
 
     func title(in library: LibraryStore) -> String {
         switch self {
-        case .all: "All Computers"
-        case .favorites: "Favorites"
-        case .recents: "Recents"
-        case .group(let id): library.group(id)?.name ?? "Group"
+        case .all: String(localized: "All Computers")
+        case .favorites: String(localized: "Favorites")
+        case .recents: String(localized: "Recents")
+        case .group(let id): library.group(id)?.name ?? String(localized: "Group")
         case .tag(let tag): "#\(tag)"
-        case .nearby: "Nearby"
-        case .tailscale: "Tailscale"
+        case .nearby: String(localized: "Nearby")
+        case .tailscale: String(localized: "Tailscale")
         }
     }
 

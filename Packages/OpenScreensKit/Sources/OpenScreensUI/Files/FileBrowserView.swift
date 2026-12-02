@@ -341,19 +341,21 @@ public struct FileBrowserView: View {
     }
 
     private var namingTitle: String {
-        if case .rename = naming { return "Rename" }
-        return "New Folder"
+        if case .rename = naming { return String(localized: "Rename") }
+        return String(localized: "New Folder")
     }
 
     private var deletionTitle: String {
-        doomed.count == 1 ? "Delete “\(doomed[0].name)”?" : "Delete \(doomed.count) Items?"
+        doomed.count == 1
+            ? String(localized: "Delete “\(doomed[0].name)”?")
+            : String(localized: "Delete \(doomed.count) Items?")
     }
 
     private var replacementTitle: String {
         let names = browser?.conflicts(for: pendingUpload) ?? []
         return names.count == 1
-            ? "“\(names[0])” is already in this folder."
-            : "\(names.count) of these are already in this folder."
+            ? String(localized: "“\(names[0])” is already in this folder.")
+            : String(localized: "\(names.count) of these are already in this folder.")
     }
 }
 
@@ -454,10 +456,10 @@ private struct TransferList: View {
                     .progressViewStyle(.linear)
             }
         case .finished:
-            let done = transfer.isUpload ? "Uploaded" : "Downloaded"
+            let done = transfer.isUpload ? String(localized: "Uploaded") : String(localized: "Downloaded")
             if let note = transfer.skippedNote {
                 // The copy is there, and it is not all of it.
-                Text(done + ". " + note)
+                Text("\(done). \(note)")
                     .font(.caption)
                     .foregroundStyle(.orange)
                     .lineLimit(2)

@@ -51,8 +51,8 @@ public final class FileBrowser: Identifiable {
         public var skippedNote: String? {
             switch skippedCount {
             case ..<1: nil
-            case 1: "1 item with a name that cannot be shown was skipped."
-            default: "\(skippedCount) items with names that cannot be shown were skipped."
+            case 1: String(localized: "1 item with a name that cannot be shown was skipped.")
+            default: String(localized: "\(skippedCount) items with names that cannot be shown were skipped.")
             }
         }
 
@@ -255,19 +255,20 @@ public final class FileBrowser: Identifiable {
                 let username = entered?.username ?? savedUsername
                 entered = nil
                 phase = .signIn(SignInPrompt(
-                    message: "The computer did not accept that user name and password for Remote Login.",
+                    message: String(localized: "The computer did not accept that user name and password for Remote Login."),
                     username: username))
                 return
             case .hostKeyRejected:
-                phase = .failed("The connection was stopped because the computer's SSH key was not trusted.")
+                phase = .failed(String(localized: "The connection was stopped because the computer's SSH key was not trusted."))
                 return
             case .knownHostsUnreadable:
                 phase = .failed("\(error.localizedDescription) \(RemoteSession.trustedServersAdvice)")
                 return
-            case .connectionFailed(let detail) where detail.localizedCaseInsensitiveContains("refused"):
+            case .connectionFailed(let detail)
+                where detail.localizedCaseInsensitiveContains("refused") || detail.contains("拒绝"):
                 phase = .failed(computer.kind.isApple
-                    ? "The computer refused the connection. Turn on Remote Login in System Settings › General › Sharing on that Mac to browse its files."
-                    : "The computer refused the connection. Browsing files needs an SSH server running on it.")
+                    ? String(localized: "The computer refused the connection. Turn on Remote Login in System Settings › General › Sharing on that Mac to browse its files.")
+                    : String(localized: "The computer refused the connection. Browsing files needs an SSH server running on it."))
                 return
             default:
                 break
@@ -355,7 +356,8 @@ public final class FileBrowser: Identifiable {
             unlistedCount = listed.unusableNameCount
             applyListing()
         } catch {
-            report(error, doing: "open that folder")
+            guard !(error is CancellationError) else { return }
+            errorMessage = String(localized: "Couldn't open that folder: \(error.localizedDescription)")
         }
     }
 
@@ -377,14 +379,9 @@ public final class FileBrowser: Identifiable {
     static func unlistedNote(for count: Int) -> String? {
         switch count {
         case ..<1: nil
-        case 1: "1 item with a name that cannot be shown is not listed."
-        default: "\(count) items with names that cannot be shown are not listed."
+        case 1: String(localized: "1 item with a name that cannot be shown is not listed.")
+        default: String(localized: "\(count) items with names that cannot be shown are not listed.")
         }
-    }
-
-    private func report(_ error: any Error, doing what: String) {
-        if error is CancellationError { return }
-        errorMessage = "Couldn't \(what): \(error.localizedDescription)"
     }
 
     static func join(_ directory: String, _ name: String) -> String {
@@ -408,7 +405,8 @@ public final class FileBrowser: Identifiable {
                 try await sftp.makeDirectory(target)
                 await load(path)
             } catch {
-                report(error, doing: "create the folder")
+                guard !(error is CancellationError) else { return }
+                errorMessage = String(localized: "Couldn't create the folder: \(error.localizedDescription)")
             }
         }
     }
@@ -417,7 +415,7 @@ public final class FileBrowser: Identifiable {
         let name = name.trimmingCharacters(in: .whitespaces)
         guard let sftp, Self.isUsableName(name), name != item.name else { return }
         guard !listing.contains(where: { $0.name == name }) else {
-            errorMessage = "There is already something called “\(name)” here."
+            errorMessage = String(localized: "There is already something called “\(name)” here.")
             return
         }
         let target = Self.join(path, name)
@@ -426,7 +424,8 @@ public final class FileBrowser: Identifiable {
                 try await sftp.rename(item.path, to: target)
                 await load(path)
             } catch {
-                report(error, doing: "rename “\(item.name)”")
+                guard !(error is CancellationError) else { return }
+                errorMessage = String(localized: "Couldn't rename “\(item.name)”: \(error.localizedDescription)")
             }
         }
     }
@@ -440,7 +439,9 @@ public final class FileBrowser: Identifiable {
                     try await Self.remove(item, using: sftp)
                 }
             } catch {
-                report(error, doing: "delete everything selected")
+                if !(error is CancellationError) {
+                    errorMessage = String(localized: "Couldn't delete everything selected: \(error.localizedDescription)")
+                }
             }
             await load(path)
         }
@@ -469,7 +470,7 @@ public final class FileBrowser: Identifiable {
         let folder: String
 
         var errorDescription: String? {
-            "“\(folder)” holds items with names that cannot be shown, which can only be deleted on the computer itself."
+            String(localized: "“\(folder)” holds items with names that cannot be shown, which can only be deleted on the computer itself.")
         }
     }
 

@@ -263,7 +263,7 @@ final class SSHChannelStream: Sendable {
                     return .failed(.closed)
                 }
                 if state.waiter != nil {
-                    return .failed(.failed("Another read is already waiting on this channel."))
+                    return .failed(.failed(String(localized: "Another read is already waiting on this channel.")))
                 }
                 // Buffered bytes are served before the end of the stream is
                 // reported: what the peer sent before closing is still data.
@@ -488,8 +488,10 @@ final class SSHChannelStream: Sendable {
     func failure(for error: any Error) -> SSHChannelStreamError {
         if let error = error as? NIOSSHError, error.type == .tcpShutdown {
             // The SSH connection died under the channel. Name what killed it.
-            let cause = connectionLog.lastFailure.map { ": \($0)" } ?? ""
-            return .failed("The SSH connection was lost\(cause)")
+            if let cause = connectionLog.lastFailure {
+                return .failed(String(localized: "The SSH connection was lost: \(cause)"))
+            }
+            return .failed(String(localized: "The SSH connection was lost"))
         }
         return SSHError.isClosure(error) ? .closed : .failed(SSHError.describe(error))
     }
