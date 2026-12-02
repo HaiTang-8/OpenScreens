@@ -160,9 +160,7 @@ struct SessionWindow: View {
             }
             .navigationTitle(session.computer.displayName)
             .navigationSubtitle(subtitle(for: session))
-            .toolbar {
-                SessionToolbar(session: session)
-            }
+            .sessionToolbar(for: session)
             .focusedSceneValue(\.activeSession, session)
             .frame(minWidth: 480, minHeight: 320)
             .onDisappear {

@@ -479,7 +479,7 @@ private struct EmptyLibraryView: View {
                 .lineLimit(1)
                 .fixedSize()
         }
-        .buttonStyle(.glass)
+        .glassButtonStyle()
     }
 
     private var addButton: some View {
@@ -488,7 +488,7 @@ private struct EmptyLibraryView: View {
                 .lineLimit(1)
                 .fixedSize()
         }
-        .buttonStyle(.glassProminent)
+        .glassProminentButtonStyle()
     }
 
     private func tip(_ symbol: String, _ text: String) -> some View {

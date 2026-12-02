@@ -1,0 +1,127 @@
+name: Build macOS DMG
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: build-mac-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-mac:
+    name: Build Ad-Hoc macOS DMG
+    runs-on: xcode-27
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Select Xcode
+        run: |
+          if [ -d /Applications/Xcode_27.2.app ]; then
+            sudo xcode-select -s /Applications/Xcode_27.2.app
+          elif ls -d /Applications/Xcode_27*.app >/dev/null 2>&1; then
+            sudo xcode-select -s "$(ls -d /Applications/Xcode_27*.app | sort -V | tail -n 1)"
+          fi
+          xcodebuild -version
+
+      - name: Archive macOS app (ad-hoc)
+        run: |
+          xcodebuild archive \
+            -project OpenScreens.xcodeproj \
+            -scheme "OpenScreens" \
+            -configuration Release \
+            -destination "generic/platform=macOS" \
+            -archivePath "$RUNNER_TEMP/OpenScreens.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_ENTITLEMENTS="" \
+            DEVELOPMENT_TEAM="" \
+            ENABLE_HARDENED_RUNTIME=NO
+
+      - name: Ad-hoc sign and package DMG
+        run: |
+          STAGE_DIR="$RUNNER_TEMP/mac-stage"
+          DMG_STAGE="$RUNNER_TEMP/dmg-stage"
+          rm -rf "$STAGE_DIR" "$DMG_STAGE"
+          mkdir -p "$STAGE_DIR" "$DMG_STAGE"
+
+          APP="$STAGE_DIR/OpenScreens.app"
+          ditto "$RUNNER_TEMP/OpenScreens.xcarchive/Products/Applications/OpenScreens.app" "$APP"
+
+          # Prevent ad-hoc fork builds from checking upstream macOS 26 releases automatically.
+          /usr/libexec/PlistBuddy -c "Set :SUEnableAutomaticChecks false" "$APP/Contents/Info.plist"
+          xattr -cr "$APP"
+
+          # Re-sign embedded Sparkle helpers and frameworks inside-out with an ad-hoc signature
+          # so macOS launches the bundle without Team ID mismatch.
+          if [ -d "$APP/Contents/Frameworks/Sparkle.framework" ]; then
+            SPARKLE="$APP/Contents/Frameworks/Sparkle.framework/Versions/Current"
+            for xpc in "$SPARKLE"/XPCServices/*.xpc; do
+              if [ -e "$xpc" ]; then
+                codesign --force --sign - "$xpc"
+              fi
+            done
+            for helper in \
+              "$SPARKLE/Autoupdate" \
+              "$SPARKLE/Updater.app" \
+              "$SPARKLE/Resources/Autoupdate" \
+              "$SPARKLE/Resources/Updater.app"; do
+              if [ -e "$helper" ]; then
+                codesign --force --sign - "$helper"
+              fi
+            done
+          fi
+          if [ -d "$APP/Contents/Frameworks" ]; then
+            for item in "$APP"/Contents/Frameworks/*.framework "$APP"/Contents/Frameworks/*.dylib; do
+              if [ -e "$item" ]; then
+                codesign --force --sign - "$item"
+              fi
+            done
+          fi
+          codesign --force --sign - "$APP"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+
+          echo "=== Binary info ==="
+          lipo -info "$APP/Contents/MacOS/OpenScreens"
+          vtool -show-build "$APP/Contents/MacOS/OpenScreens"
+          /usr/libexec/PlistBuddy -c "Print :LSMinimumSystemVersion" "$APP/Contents/Info.plist"
+
+          ditto "$APP" "$DMG_STAGE/OpenScreens.app"
+          ln -s /Applications "$DMG_STAGE/Applications"
+
+          VERSION=$(sed -n 's/^MARKETING_VERSION *= *//p' Config/Base.xcconfig | tr -d '[:space:]')
+          DMG_NAME="OpenScreens-${VERSION:-mac}-macos15-adhoc.dmg"
+          DMG_PATH="$RUNNER_TEMP/$DMG_NAME"
+          hdiutil create -volname "OpenScreens" -srcfolder "$DMG_STAGE" -fs APFS -format ULFO -ov "$DMG_PATH"
+
+          echo "DMG_PATH=$DMG_PATH" >> "$GITHUB_ENV"
+          echo "DMG_VERSION=${VERSION:-mac}" >> "$GITHUB_ENV"
+
+      - name: Upload macOS DMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenScreens-${{ env.DMG_VERSION }}-macos15-adhoc-dmg
+          path: ${{ env.DMG_PATH }}
+          if-no-files-found: error
+
+      - name: Publish to GitHub Releases
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v${DMG_VERSION}"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$DMG_PATH" --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" "$DMG_PATH" \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "OpenScreens ${TAG}" \
+              --notes "Ad-hoc signed macOS 15+ DMG built from commit ${GITHUB_SHA}."
+          fi
