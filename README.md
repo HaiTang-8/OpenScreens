@@ -12,7 +12,7 @@ Raspberry Pi computers through VNC.
 
 [![CI](https://github.com/burakgon/OpenScreens/actions/workflows/ci.yml/badge.svg)](https://github.com/burakgon/OpenScreens/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/burakgon/OpenScreens?label=download)](https://github.com/burakgon/OpenScreens/releases/latest)
-![Runs on](https://img.shields.io/badge/runs%20on-macOS%2026%20%C2%B7%20iOS%2026%20%C2%B7%20iPadOS%2026-black)
+![Runs on](https://img.shields.io/badge/runs%20on-macOS%2015%2B%20%C2%B7%20iOS%2026%20%C2%B7%20iPadOS%2026-black)
 ![Controls](https://img.shields.io/badge/controls-Mac%20%C2%B7%20Linux%20%C2%B7%20Windows%20%C2%B7%20Raspberry%20Pi-2ea043)
 ![Swift](https://img.shields.io/badge/Swift-6-orange)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
@@ -175,7 +175,7 @@ Mac or iPhone is set.</sub>
 **Mac** — download the disk image from the latest
 [release](https://github.com/burakgon/OpenScreens/releases/latest), open it
 and drag OpenScreens to Applications. The app is signed with a Developer ID
-and notarised by Apple. Requires macOS 26 or later.
+and notarised by Apple. Requires macOS 15 or later.
 
 From then on it keeps itself up to date. A new version is announced at the
 top of the library with what is in it, and one click downloads it, checks

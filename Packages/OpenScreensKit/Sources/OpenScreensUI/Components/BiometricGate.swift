@@ -128,7 +128,7 @@ struct AppLockModifier: ViewModifier {
                 Button("Unlock with \(BiometricGate.methodName)") {
                     Task { await unlockIfNeeded() }
                 }
-                .buttonStyle(.glassProminent)
+                .glassProminentButtonStyle()
                 .controlSize(.large)
                 .disabled(model.lock.isAuthenticating)
             }
