@@ -302,7 +302,7 @@ enum SFTPPacketCodec {
     /// Checks a length prefix before its packet is waited for.
     static func validate(length: UInt32) throws(SFTPError) {
         guard length >= 1, length <= UInt32(maximumPacketLength) else {
-            throw .invalidResponse("a packet of \(length) bytes")
+            throw .invalidResponse(String(localized: "a packet of \(String(length)) bytes"))
         }
     }
 
@@ -310,13 +310,13 @@ enum SFTPPacketCodec {
     static func decode(body: ByteBuffer) throws(SFTPError) -> SFTPPacket {
         var body = body
         guard let rawType = body.readInteger(as: UInt8.self) else {
-            throw .invalidResponse("an empty packet")
+            throw .invalidResponse(String(localized: "an empty packet"))
         }
         guard let type = PacketType(rawValue: rawType) else {
-            throw .invalidResponse("a packet of unknown type \(rawType)")
+            throw .invalidResponse(String(localized: "a packet of unknown type \(String(rawType))"))
         }
         guard let packet = try read(type, from: &body) else {
-            throw .invalidResponse("a malformed packet of type \(rawType)")
+            throw .invalidResponse(String(localized: "a malformed packet of type \(String(rawType))"))
         }
         return packet
     }
@@ -338,7 +338,7 @@ enum SFTPPacketCodec {
             var extensions: [SFTPExtension] = []
             while body.readableBytes > 0 {
                 guard extensions.count < maximumExtensionCount else {
-                    throw .invalidResponse("more than \(maximumExtensionCount) extensions")
+                    throw .invalidResponse(String(localized: "more than \(String(maximumExtensionCount)) extensions"))
                 }
                 guard let name = body.readLengthPrefixedText(),
                       let data = body.readLengthPrefixedText() else { return nil }
@@ -401,7 +401,7 @@ enum SFTPPacketCodec {
             // What follows the name is laid out by the extension, so one
             // that is not known here cannot be read past its name.
             guard name == SFTPExtension.posixRename else {
-                throw .invalidResponse("an extended request this client does not make")
+                throw .invalidResponse(String(localized: "an extended request this client does not make"))
             }
             guard let from = body.readLengthPrefixedText(), let to = body.readLengthPrefixedText() else { return nil }
             return .posixRename(id: id, from: from, to: to)
@@ -420,7 +420,7 @@ enum SFTPPacketCodec {
         case .name:
             guard let count = body.readInteger(as: UInt32.self) else { return nil }
             guard count <= UInt32(maximumNameCount) else {
-                throw .invalidResponse("a listing of \(count) entries in one reply")
+                throw .invalidResponse(String(localized: "a listing of \(String(count)) entries in one reply"))
             }
             var entries: [SFTPNameEntry] = []
             // The count comes from the server; let the body's real size, not
@@ -491,7 +491,7 @@ extension ByteBuffer {
     fileprivate mutating func readHandle() throws(SFTPError) -> SFTPHandle? {
         guard let bytes = readLengthPrefixed() else { return nil }
         guard bytes.readableBytes <= SFTPHandle.maximumLength else {
-            throw .invalidResponse("a handle of \(bytes.readableBytes) bytes")
+            throw .invalidResponse(String(localized: "a handle of \(String(bytes.readableBytes)) bytes"))
         }
         return SFTPHandle(bytes: [UInt8](bytes.readableBytesView))
     }

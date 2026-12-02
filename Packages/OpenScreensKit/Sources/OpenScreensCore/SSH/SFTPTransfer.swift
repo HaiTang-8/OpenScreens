@@ -117,7 +117,7 @@ extension SFTPClient {
         /// again here, at the point of writing.
         func local(_ path: String) throws -> URL {
             guard let url = SFTPPath.localURL(forPath: path, in: localURL) else {
-                throw SFTPError.invalidResponse("a name that leads outside the folder being copied")
+                throw SFTPError.invalidResponse(String(localized: "a name that leads outside the folder being copied"))
             }
             return url
         }
@@ -412,14 +412,14 @@ extension SFTPClient {
             // in the middle of the transfer. The copy is not a file that ever
             // existed on the server.
             if let endOfFile, writtenEnd > endOfFile {
-                throw SFTPError.invalidResponse("the file changed while it was being read")
+                throw SFTPError.invalidResponse(String(localized: "the file changed while it was being read"))
             }
             // What makes the copy complete is this: the server said where
             // the file ends, and exactly that many bytes arrived. The caller
             // goes by it, and does not need the server's word again when the
             // file is closed.
             guard let endOfFile, UInt64(clamping: received) == endOfFile else {
-                throw SFTPError.invalidResponse("a file that did not arrive in full")
+                throw SFTPError.invalidResponse(String(localized: "a file that did not arrive in full"))
             }
             return received
         }

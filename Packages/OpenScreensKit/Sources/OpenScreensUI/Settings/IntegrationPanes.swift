@@ -63,7 +63,7 @@ struct TailscaleSettingsPane: View {
                 }
 
                 Section {
-                    TextField("Client ID", text: $clientID, prompt: Text(savedPrompt(Names.oauthClientID, otherwise: "Optional")))
+                    TextField("Client ID", text: $clientID, prompt: Text(savedPrompt(Names.oauthClientID, otherwise: String(localized: "Optional"))))
                         .autocorrectionDisabled()
                         #if os(iOS)
                         .textInputAutocapitalization(.never)
@@ -108,9 +108,9 @@ struct TailscaleSettingsPane: View {
 
     private var overview: String {
         #if os(macOS)
-        "Lists the computers in your tailnet in the library. With the Tailscale app running on this Mac, that works without any setup; an access token works everywhere."
+        String(localized: "Lists the computers in your tailnet in the library. With the Tailscale app running on this Mac, that works without any setup; an access token works everywhere.")
         #else
-        "Lists the computers in your tailnet in the library, so they are one tap away from anywhere. Needs an access token or OAuth client."
+        String(localized: "Lists the computers in your tailnet in the library, so they are one tap away from anywhere. Needs an access token or OAuth client.")
         #endif
     }
 
@@ -118,22 +118,24 @@ struct TailscaleSettingsPane: View {
         switch model.tailscale.state {
         case .notConfigured:
             #if os(macOS)
-            return "Not set up — no Tailscale app, no credentials"
+            return String(localized: "Not set up — no Tailscale app, no credentials")
             #else
-            return "Not set up"
+            return String(localized: "Not set up")
             #endif
         case .loading:
-            return "Loading…"
+            return String(localized: "Loading…")
         case .ready:
             let count = model.tailscale.devices.count
-            return count == 1 ? "1 device" : "\(count) devices"
+            return count == 1
+                ? String(localized: "1 device")
+                : String(localized: "\(count) devices")
         case .failed(let message):
             return message
         }
     }
 
     private func savedPrompt(_ name: String, otherwise: String) -> String {
-        model.credentials.secret(named: name) != nil ? "Saved" : otherwise
+        model.credentials.secret(named: name) != nil ? String(localized: "Saved") : otherwise
     }
 
     private func refreshSavedState() {
@@ -414,13 +416,13 @@ struct SSHKeysSettingsPane: View {
     }
 
     private var namingTitle: String {
-        if case .rename = naming { return "Rename Key" }
-        return "New SSH Key"
+        if case .rename = naming { return String(localized: "Rename Key") }
+        return String(localized: "New SSH Key")
     }
 
     private var defaultKeyName: String {
         #if os(macOS)
-        Host.current().localizedName ?? "This Mac"
+        Host.current().localizedName ?? String(localized: "This Mac")
         #else
         UIDevice.current.name
         #endif
@@ -500,7 +502,7 @@ struct SSHKeysSettingsPane: View {
         // picked by mistake.
         guard let data = try? Data(contentsOf: url), data.count < 256 * 1024,
               let text = String(data: data, encoding: .utf8) else {
-            errorMessage = "That file is not an OpenSSH private key."
+            errorMessage = String(localized: "That file is not an OpenSSH private key.")
             return
         }
         add(PendingImport(name: url.deletingPathExtension().lastPathComponent, text: text), passphrase: nil)
@@ -531,7 +533,7 @@ struct SSHKeysSettingsPane: View {
             } catch SSHKeyError.passphraseRequired {
                 pendingImport = pending
             } catch SSHKeyError.wrongPassphrase {
-                errorMessage = "The passphrase is not correct."
+                errorMessage = String(localized: "The passphrase is not correct.")
             } catch {
                 errorMessage = error.localizedDescription
             }

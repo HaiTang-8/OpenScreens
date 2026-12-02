@@ -461,7 +461,7 @@ extension NearbyEngine.Status {
             }
             return .failed(message(forDNSServiceError: code))
         default:
-            return .failed("Looking for nearby computers failed: \(error.localizedDescription)")
+            return .failed(String(localized: "Looking for nearby computers failed: \(error.localizedDescription)"))
         }
     }
 
@@ -475,13 +475,13 @@ extension NearbyEngine.Status {
         switch Int(code) {
         case kDNSServiceErr_NoAuth:
             // What iOS answers when a service type is not declared.
-            "This app is not set up to look for nearby computers. Its Bonjour service types must be listed under NSBonjourServices in Info.plist."
+            String(localized: "This app is not set up to look for nearby computers. Its Bonjour service types must be listed under NSBonjourServices in Info.plist.")
         case kDNSServiceErr_ServiceNotRunning:
-            "The system's Bonjour service is not running."
+            String(localized: "The system's Bonjour service is not running.")
         case kDNSServiceErr_DefunctConnection:
-            "The connection to the system's Bonjour service was closed."
+            String(localized: "The connection to the system's Bonjour service was closed.")
         default:
-            "Looking for nearby computers failed (DNS-SD error \(code))."
+            String(localized: "Looking for nearby computers failed (DNS-SD error \(String(code))).")
         }
     }
 }

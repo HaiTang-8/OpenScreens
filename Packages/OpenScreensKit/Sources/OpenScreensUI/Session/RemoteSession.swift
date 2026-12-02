@@ -239,7 +239,7 @@ public final class RemoteSession: Identifiable {
             if isStarting { return .connecting }
             if engine.endedByRemoteUser {
                 // Shown as a failure so the way back in is a deliberate one.
-                return .failed("The session was ended from the other computer.")
+                return .failed(String(localized: "The session was ended from the other computer."))
             }
             return .ended
         case .failed(let message):
@@ -273,7 +273,7 @@ public final class RemoteSession: Identifiable {
     public var fallbackReason: String? {
         if computer.ssh.isEnabled, requestedQuality == .highPerformance {
             // Its picture travels over UDP, which a tunnel does not carry.
-            return "High Performance is not available through an SSH tunnel."
+            return String(localized: "High Performance is not available through an SSH tunnel.")
         }
         return engine.highPerformanceFallbackReason
     }
@@ -387,10 +387,10 @@ public final class RemoteSession: Identifiable {
                     username: user, asksForUsername: computer.ssh.username.isEmpty)
                 return
             case .missingKey:
-                failureMessage = "The SSH key chosen for this computer is not on this device. Choose another key, or a password, in the computer's settings."
+                failureMessage = String(localized: "The SSH key chosen for this computer is not on this device. Choose another key, or a password, in the computer's settings.")
                 return
             case .unreadableKey(let reason):
-                failureMessage = "The SSH key chosen for this computer could not be read from the keychain. \(reason)"
+                failureMessage = String(localized: "The SSH key chosen for this computer could not be read from the keychain. \(reason)")
                 return
             }
         }
@@ -432,9 +432,9 @@ public final class RemoteSession: Identifiable {
                     // Asking for the password again would not help.
                     self.failureMessage = identityFailure
                 } else if reason == VNCProtocolError.serverIdentityMissingReason {
-                    self.failureMessage = "\(self.computer.host) protected its connections with a certificate or key before, and is not offering to now. Someone may be intercepting the connection, or its VNC server was set up again. If you know why, forget the computer under SSH Keys in Settings and connect again."
+                    self.failureMessage = String(localized: "\(self.computer.host) protected its connections with a certificate or key before, and is not offering to now. Someone may be intercepting the connection, or its VNC server was set up again. If you know why, forget the computer under SSH Keys in Settings and connect again.")
                 } else if reason.hasPrefix("TLS handshake failed") {
-                    self.failureMessage = "A protected connection to the computer could not be set up. \(reason)"
+                    self.failureMessage = String(localized: "A protected connection to the computer could not be set up. \(reason)")
                 } else {
                     let needsUsername = reason == VNCProtocolError.usernameRequiredReason
                     self.credentialPrompt = CredentialPrompt(
@@ -575,8 +575,9 @@ public final class RemoteSession: Identifiable {
             return .reject
         }
         guard await decide(challenge, subject: subject) else {
-            let presented = subject == .certificate ? "certificate" : "key"
-            identityFailure = "The connection was stopped because the computer's \(presented) was not trusted."
+            identityFailure = subject == .certificate
+                ? String(localized: "The connection was stopped because the computer's certificate was not trusted.")
+                : String(localized: "The connection was stopped because the computer's key was not trusted.")
             if attemptEndedWhileAsking != nil {
                 // Nothing is left of the attempt to say so.
                 attemptEndedWhileAsking = nil
@@ -672,9 +673,13 @@ public final class RemoteSession: Identifiable {
 
     /// What can be done when the list of trusted servers cannot be read.
     /// Shown after the reason, here and in the file browser.
-    static let trustedServersAdvice = "You can start a new list under SSH Keys in Settings."
+    static var trustedServersAdvice: String {
+        String(localized: "You can start a new list under SSH Keys in Settings.")
+    }
     /// The same for the list of computers trusted by a certificate or key.
-    static let trustedComputersAdvice = "You can start a new list of trusted computers under SSH Keys in Settings."
+    static var trustedComputersAdvice: String {
+        String(localized: "You can start a new list of trusted computers under SSH Keys in Settings.")
+    }
 
     /// Continues, or stops, after the user has looked at a host key.
     public func answerHostKey(trust: Bool) {
@@ -696,12 +701,12 @@ public final class RemoteSession: Identifiable {
             enteredTunnelCredentials = nil
             credentialPrompt = CredentialPrompt(
                 purpose: .secureTunnel,
-                message: "The SSH server did not accept that user name and password.",
+                message: String(localized: "The SSH server did not accept that user name and password."),
                 username: previous.isEmpty ? pendingCredentials?.username ?? "" : previous,
                 asksForUsername: true)
         case .hostKeyRejected:
             pendingCredentials = nil
-            failureMessage = "The connection was stopped because the SSH server's key was not trusted."
+            failureMessage = String(localized: "The connection was stopped because the SSH server's key was not trusted.")
         case .knownHostsUnreadable:
             pendingCredentials = nil
             failureMessage = "\(error.localizedDescription) \(Self.trustedServersAdvice)"
@@ -739,7 +744,7 @@ public final class RemoteSession: Identifiable {
                 // A sleeping Mac answers within a few seconds of the packet.
                 try await Task.sleep(for: .seconds(6))
             } catch {
-                self?.failureMessage = "The wake signal could not be sent: \(error.localizedDescription)"
+                self?.failureMessage = String(localized: "The wake signal could not be sent: \(error.localizedDescription)")
                 self?.isWaking = false
                 return
             }
@@ -1364,7 +1369,7 @@ public final class RemoteSession: Identifiable {
             bandwidthEstimateKbps: raw.transport.bandwidthEstimateKbps,
             uptime: raw.transport.connectionUptime,
             encryption: computer.ssh.isEnabled
-                ? "SSH tunnel"
+                ? String(localized: "SSH tunnel")
                 : Self.describe(engine.negotiatedContentEncryption),
             usesHardwareDecoder: raw.usesHardwareVideoDecoder)
     }
@@ -1537,8 +1542,10 @@ public final class RemoteSession: Identifiable {
         let trimmed = reason.trimmingCharacters(in: .whitespacesAndNewlines)
         // The engine's own wording for a plain rejection carries a result
         // code and nothing a person can act on.
-        if trimmed.isEmpty || trimmed.hasPrefix("Authentication failed") {
-            return "The user name or password was not accepted."
+        if trimmed.isEmpty
+            || trimmed.hasPrefix("Authentication failed")
+            || trimmed.hasPrefix("认证失败") {
+            return String(localized: "The user name or password was not accepted.")
         }
         return trimmed
     }
@@ -1547,11 +1554,11 @@ public final class RemoteSession: Identifiable {
         if let error = error as? VNCError {
             switch error {
             case .connectionFailed(let detail):
-                if detail.localizedCaseInsensitiveContains("refused") {
-                    return "The computer refused the connection. Check that Screen Sharing or its VNC server is turned on, and that the port is right."
+                if detail.localizedCaseInsensitiveContains("refused") || detail.contains("拒绝") {
+                    return String(localized: "The computer refused the connection. Check that Screen Sharing or its VNC server is turned on, and that the port is right.")
                 }
-                if detail.localizedCaseInsensitiveContains("timed out") {
-                    return "The computer did not answer. Check that it is awake and reachable from this network."
+                if detail.localizedCaseInsensitiveContains("timed out") || detail.contains("超时") {
+                    return String(localized: "The computer did not answer. Check that it is awake and reachable from this network.")
                 }
                 return detail
             case .unsupportedFeature(let detail):
@@ -1563,7 +1570,7 @@ public final class RemoteSession: Identifiable {
         let description = error.localizedDescription
         // What a TLS library says about a handshake is not for reading.
         if description.contains("handshakeFailed") || description.contains("SSL routines") {
-            return "A protected connection to the computer could not be set up."
+            return String(localized: "A protected connection to the computer could not be set up.")
         }
         return description
     }
@@ -1575,7 +1582,7 @@ public final class RemoteSession: Identifiable {
         case .appleComCryption(_, let keyLength, let mediaSRTP):
             "AES" + (keyLength.map { "-\($0)" } ?? "") + (mediaSRTP ? " + SRTP" : "")
         // Signing in and typing are protected even then; the picture is not.
-        case .some(.none): "Screen not encrypted"
+        case .some(.none): String(localized: "Screen not encrypted")
         case nil: nil
         }
     }

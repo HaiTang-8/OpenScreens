@@ -224,8 +224,8 @@ public enum LibraryLayout: String, CaseIterable, Identifiable, Sendable {
 
     public var title: String {
         switch self {
-        case .grid: "Grid"
-        case .list: "List"
+        case .grid: String(localized: "Grid")
+        case .list: String(localized: "List")
         }
     }
 
@@ -247,10 +247,10 @@ public enum LibrarySort: String, CaseIterable, Identifiable, Sendable {
 
     public var title: String {
         switch self {
-        case .manual: "Manual"
-        case .name: "Name"
-        case .lastConnected: "Last Connected"
-        case .kind: "Kind"
+        case .manual: String(localized: "Manual")
+        case .name: String(localized: "Name")
+        case .lastConnected: String(localized: "Last Connected")
+        case .kind: String(localized: "Kind")
         }
     }
 
@@ -306,22 +306,22 @@ public enum ToolbarItemKind: String, CaseIterable, Identifiable, Codable, Sendab
 
     public var title: String {
         switch self {
-        case .keyboard: "Keyboard"
-        case .modifiers: "Modifier Keys"
-        case .shortcuts: "Shortcuts"
-        case .inputMode: "Pointer Mode"
-        case .clipboard: "Clipboard"
-        case .displays: "Displays"
-        case .scaling: "Scaling"
-        case .quality: "Quality"
-        case .curtain: "Curtain Mode"
-        case .audio: "Sound"
-        case .screenshot: "Screenshot"
-        case .files: "File Transfer"
-        case .typePassword: "Type Password"
-        case .dictation: "Dictation"
-        case .statistics: "Statistics"
-        case .fullScreen: "Full Screen"
+        case .keyboard: String(localized: "Keyboard")
+        case .modifiers: String(localized: "Modifier Keys")
+        case .shortcuts: String(localized: "Shortcuts")
+        case .inputMode: String(localized: "Pointer Mode")
+        case .clipboard: String(localized: "Clipboard")
+        case .displays: String(localized: "Displays")
+        case .scaling: String(localized: "Scaling")
+        case .quality: String(localized: "Quality")
+        case .curtain: String(localized: "Curtain Mode")
+        case .audio: String(localized: "Sound")
+        case .screenshot: String(localized: "Screenshot")
+        case .files: String(localized: "File Transfer")
+        case .typePassword: String(localized: "Type Password")
+        case .dictation: String(localized: "Dictation")
+        case .statistics: String(localized: "Statistics")
+        case .fullScreen: String(localized: "Full Screen")
         }
     }
 

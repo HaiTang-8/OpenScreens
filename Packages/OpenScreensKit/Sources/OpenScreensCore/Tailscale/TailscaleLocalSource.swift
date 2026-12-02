@@ -142,7 +142,7 @@ struct TailscaleLocalStatus: Decodable {
             throw TailscaleError.notRunning
         case "InUseOtherUser":
             throw TailscaleError.commandFailed(
-                "Tailscale is being used by another user on this Mac.")
+                String(localized: "Tailscale is being used by another user on this Mac."))
         default:
             // "Running", "Starting" (its peers are already known), and any
             // state a newer Tailscale may add: list what is there.
@@ -229,8 +229,8 @@ struct TailscaleLocalStatus: Decodable {
         }
         return .commandFailed(
             exitCode == 0
-                ? "The status it printed could not be read."
-                : "The command exited with code \(exitCode).")
+                ? String(localized: "The status it printed could not be read.")
+                : String(localized: "The command exited with code \(String(exitCode))."))
     }
 }
 
@@ -361,7 +361,7 @@ public struct TailscaleLocalSource: TailscaleSource {
         } catch TailscaleCommandLine.Failure.timedOut {
             throw TailscaleError.timedOut
         } catch TailscaleCommandLine.Failure.tooMuchOutput {
-            throw TailscaleError.commandFailed("The status it printed was too large to read.")
+            throw TailscaleError.commandFailed(String(localized: "The status it printed was too large to read."))
         } catch TailscaleCommandLine.Failure.couldNotStart(let reason) {
             throw TailscaleError.commandFailed(reason)
         }

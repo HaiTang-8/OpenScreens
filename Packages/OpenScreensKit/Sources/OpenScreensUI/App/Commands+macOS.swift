@@ -146,7 +146,7 @@ struct SessionCommands: Commands {
         }
     }
 
-    private func scalingButton(_ title: String, _ mode: ScalingMode, key: KeyEquivalent) -> some View {
+    private func scalingButton(_ title: LocalizedStringKey, _ mode: ScalingMode, key: KeyEquivalent) -> some View {
         Button(title) {
             live?.update { $0.scaling = mode }
         }

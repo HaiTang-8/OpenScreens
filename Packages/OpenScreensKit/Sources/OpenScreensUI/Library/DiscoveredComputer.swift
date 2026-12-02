@@ -53,7 +53,7 @@ struct DiscoveredComputer: Identifiable, Hashable {
 
     /// What to show under the name.
     var subtitle: String {
-        guard let host else { return "Finding address…" }
+        guard let host else { return String(localized: "Finding address…") }
         return port == Computer.defaultPort ? host : "\(host):\(port)"
     }
 

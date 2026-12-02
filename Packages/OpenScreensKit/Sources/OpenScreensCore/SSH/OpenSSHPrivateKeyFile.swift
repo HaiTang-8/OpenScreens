@@ -50,7 +50,7 @@ enum OpenSSHPrivateKeyFile {
     static func decode(_ text: String, passphrase: String?) throws -> SSHPrivateKey {
         let container = try unarmor(text)
         guard container.starts(with: magic) else {
-            throw SSHKeyError.malformed("It does not start with the OpenSSH key header.")
+            throw SSHKeyError.malformed(String(localized: "It does not start with the OpenSSH key header."))
         }
 
         var reader = SSHWireReader(container.dropFirst(magic.count))
@@ -59,7 +59,7 @@ enum OpenSSHPrivateKeyFile {
         let kdfOptions = try reader.readString()
         let keyCount = try reader.readUInt32()
         guard keyCount == 1 else {
-            throw SSHKeyError.malformed("It holds \(keyCount) keys; exactly one is expected.")
+            throw SSHKeyError.malformed(String(localized: "It holds \(String(keyCount)) keys; exactly one is expected."))
         }
         let publicKeyBlob = try reader.readString()
         let privateSection = try reader.readString()
@@ -75,7 +75,7 @@ enum OpenSSHPrivateKeyFile {
 
         if cipherName == "none" {
             guard kdfName == "none", authenticationTag.isEmpty else {
-                throw SSHKeyError.malformed("Its header is inconsistent.")
+                throw SSHKeyError.malformed(String(localized: "Its header is inconsistent."))
             }
             return try decodePrivateSection(
                 privateSection,
@@ -88,7 +88,7 @@ enum OpenSSHPrivateKeyFile {
             throw SSHKeyError.unsupportedCipher(cipherName)
         }
         guard kdfName == "bcrypt" else {
-            throw SSHKeyError.unsupportedCipher("the “\(kdfName)” key derivation")
+            throw SSHKeyError.unsupportedCipher(String(localized: "the “\(kdfName)” key derivation"))
         }
         guard let passphrase, !passphrase.isEmpty else {
             throw SSHKeyError.passphraseRequired
@@ -115,7 +115,7 @@ enum OpenSSHPrivateKeyFile {
         switch type {
         case "ssh-rsa": "RSA"
         case "ssh-dss": "DSA"
-        case _ where type.hasPrefix("sk-"): "FIDO security"
+        case _ where type.hasPrefix("sk-"): String(localized: "FIDO security")
         default: type
         }
     }
@@ -126,13 +126,13 @@ enum OpenSSHPrivateKeyFile {
             throw explainMissingHeader(in: text)
         }
         guard let end = text.range(of: endMarker, range: begin.upperBound..<text.endIndex) else {
-            throw .malformed("Its last line is missing; the file may have been cut short.")
+            throw .malformed(String(localized: "Its last line is missing; the file may have been cut short."))
         }
         // Keys get pasted from terminals and mail, so tolerate any mix of line
         // endings, indentation and stray spaces inside the body.
         let body = String(text[begin.upperBound..<end.lowerBound].filter { !$0.isWhitespace })
         guard !body.isEmpty, let data = Data(base64Encoded: body) else {
-            throw .malformed("Its contents are not valid base64.")
+            throw .malformed(String(localized: "Its contents are not valid base64."))
         }
         return data
     }
@@ -157,9 +157,9 @@ enum OpenSSHPrivateKeyFile {
             return .unsupportedFormat(.putty)
         }
         if SSHHostKey(openSSHPublicKey: text) != nil {
-            return .malformed("This is a public key. Choose the private key that goes with it.")
+            return .malformed(String(localized: "This is a public key. Choose the private key that goes with it."))
         }
-        return .malformed("The “BEGIN OPENSSH PRIVATE KEY” line is missing.")
+        return .malformed(String(localized: "The “BEGIN OPENSSH PRIVATE KEY” line is missing."))
     }
 
     private static func decodePrivateSection(
@@ -169,7 +169,7 @@ enum OpenSSHPrivateKeyFile {
         isEncrypted: Bool
     ) throws -> SSHPrivateKey {
         guard section.count % blockSize == 0 else {
-            throw SSHKeyError.malformed("Its private section has the wrong length.")
+            throw SSHKeyError.malformed(String(localized: "Its private section has the wrong length."))
         }
         var reader = SSHWireReader(section)
         let firstCheck = try reader.readUInt32()
@@ -179,7 +179,7 @@ enum OpenSSHPrivateKeyFile {
             // values are how that is noticed for ciphers without a tag.
             throw isEncrypted
                 ? SSHKeyError.wrongPassphrase
-                : SSHKeyError.malformed("Its check values do not match.")
+                : SSHKeyError.malformed(String(localized: "Its check values do not match."))
         }
 
         let keyType = try reader.readText()
@@ -192,25 +192,25 @@ enum OpenSSHPrivateKeyFile {
             guard publicKey.count == 32, secret.count == 64, secret.suffix(32) == publicKey,
                   let key = try? Curve25519.Signing.PrivateKey(rawRepresentation: secret.prefix(32))
             else {
-                throw SSHKeyError.malformed("Its Ed25519 key is not valid.")
+                throw SSHKeyError.malformed(String(localized: "Its Ed25519 key is not valid."))
             }
             material = .ed25519(key)
         case "ecdsa-sha2-nistp256":
             let scalar = try readECDSAScalar(from: &reader, curve: "nistp256", byteCount: 32)
             guard let key = try? P256.Signing.PrivateKey(rawRepresentation: scalar) else {
-                throw SSHKeyError.malformed("Its ECDSA key is not valid.")
+                throw SSHKeyError.malformed(String(localized: "Its ECDSA key is not valid."))
             }
             material = .p256(key)
         case "ecdsa-sha2-nistp384":
             let scalar = try readECDSAScalar(from: &reader, curve: "nistp384", byteCount: 48)
             guard let key = try? P384.Signing.PrivateKey(rawRepresentation: scalar) else {
-                throw SSHKeyError.malformed("Its ECDSA key is not valid.")
+                throw SSHKeyError.malformed(String(localized: "Its ECDSA key is not valid."))
             }
             material = .p384(key)
         case "ecdsa-sha2-nistp521":
             let scalar = try readECDSAScalar(from: &reader, curve: "nistp521", byteCount: 66)
             guard let key = try? P521.Signing.PrivateKey(rawRepresentation: scalar) else {
-                throw SSHKeyError.malformed("Its ECDSA key is not valid.")
+                throw SSHKeyError.malformed(String(localized: "Its ECDSA key is not valid."))
             }
             material = .p521(key)
         default:
@@ -222,14 +222,14 @@ enum OpenSSHPrivateKeyFile {
         let paddingIsValid = padding.count < blockSize
             && padding.enumerated().allSatisfy { $0.element == UInt8(truncatingIfNeeded: $0.offset + 1) }
         guard paddingIsValid else {
-            throw SSHKeyError.malformed("Its padding is not valid.")
+            throw SSHKeyError.malformed(String(localized: "Its padding is not valid."))
         }
 
         // The public key is derived from the secret here, so comparing it with
         // the copy stored in the clear proves the two halves belong together.
         let key = SSHPrivateKey(material: material, comment: comment)
         guard key.publicKeyBlob == expectedPublicKeyBlob else {
-            throw SSHKeyError.malformed("Its public and private halves do not match.")
+            throw SSHKeyError.malformed(String(localized: "Its public and private halves do not match."))
         }
         return key
     }
@@ -248,7 +248,7 @@ enum OpenSSHPrivateKeyFile {
         // An mpint drops leading zero bytes, so the scalar can come up short.
         let magnitude = try reader.readMagnitude()
         guard curveName == curve, !magnitude.isEmpty, magnitude.count <= byteCount else {
-            throw SSHKeyError.malformed("Its ECDSA key is not valid.")
+            throw SSHKeyError.malformed(String(localized: "Its ECDSA key is not valid."))
         }
         return Data(repeating: 0, count: byteCount - magnitude.count) + magnitude
     }
@@ -297,14 +297,14 @@ enum OpenSSHPrivateKeyFile {
         let salt = try options.readString()
         let rounds = try options.readUInt32()
         guard !salt.isEmpty, rounds >= 1 else {
-            throw SSHKeyError.malformed("Its key derivation settings are not valid.")
+            throw SSHKeyError.malformed(String(localized: "Its key derivation settings are not valid."))
         }
         guard rounds <= maximumKDFRounds else {
-            throw SSHKeyError.unsupportedCipher("\(rounds) rounds of key derivation")
+            throw SSHKeyError.unsupportedCipher(String(localized: "\(String(rounds)) rounds of key derivation"))
         }
         guard !ciphertext.isEmpty, ciphertext.count % cipher.blockSize == 0,
               authenticationTag.count == cipher.tagLength else {
-            throw SSHKeyError.malformed("Its private section has the wrong length.")
+            throw SSHKeyError.malformed(String(localized: "Its private section has the wrong length."))
         }
 
         // One derivation yields the key followed by the IV.
@@ -314,7 +314,7 @@ enum OpenSSHPrivateKeyFile {
             rounds: Int(rounds),
             length: cipher.keyLength + cipher.ivLength)
         else {
-            throw SSHKeyError.malformed("Its key derivation settings are not valid.")
+            throw SSHKeyError.malformed(String(localized: "Its key derivation settings are not valid."))
         }
         let key = Data(derived[..<cipher.keyLength])
         let iv = Data(derived[cipher.keyLength...])
@@ -364,7 +364,7 @@ enum OpenSSHPrivateKeyFile {
             }
         }
         guard created == kCCSuccess, let cryptor else {
-            throw SSHKeyError.malformed("Its private section could not be decrypted.")
+            throw SSHKeyError.malformed(String(localized: "Its private section could not be decrypted."))
         }
         defer { CCCryptorRelease(cryptor) }
 
@@ -378,7 +378,7 @@ enum OpenSSHPrivateKeyFile {
             }
         }
         guard updated == kCCSuccess, producedCount == input.count else {
-            throw SSHKeyError.malformed("Its private section could not be decrypted.")
+            throw SSHKeyError.malformed(String(localized: "Its private section could not be decrypted."))
         }
         return output
     }

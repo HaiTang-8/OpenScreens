@@ -9,16 +9,16 @@ enum BiometricGate {
         var error: NSError?
         guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error) else {
             #if os(macOS)
-            return "Your Password"
+            return String(localized: "Your Password")
             #else
-            return "Your Passcode"
+            return String(localized: "Your Passcode")
             #endif
         }
         switch context.biometryType {
-        case .faceID: return "Face ID"
-        case .touchID: return "Touch ID"
-        case .opticID: return "Optic ID"
-        default: return "Biometrics"
+        case .faceID: return String(localized: "Face ID")
+        case .touchID: return String(localized: "Touch ID")
+        case .opticID: return String(localized: "Optic ID")
+        default: return String(localized: "Biometrics")
         }
     }
 
@@ -68,7 +68,7 @@ public final class AppLock {
         guard !isUnlocked, !isAuthenticating else { return }
         isAuthenticating = true
         defer { isAuthenticating = false }
-        if await BiometricGate.authenticate(reason: "Unlock your computers") {
+        if await BiometricGate.authenticate(reason: String(localized: "Unlock your computers")) {
             isUnlocked = true
         }
     }

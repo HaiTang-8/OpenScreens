@@ -206,37 +206,39 @@ public enum TailscaleError: LocalizedError, Equatable, Sendable {
     public var errorDescription: String? {
         switch self {
         case .accessTokenRejected:
-            "The access token was rejected. It may have expired or been revoked; create a new one in the Tailscale admin console."
+            String(localized: "The access token was rejected. It may have expired or been revoked; create a new one in the Tailscale admin console.")
         case .oauthClientRejected:
-            "The OAuth client ID or secret was rejected."
+            String(localized: "The OAuth client ID or secret was rejected.")
         case .accessDenied:
-            "These credentials are not allowed to list devices. An OAuth client needs the devices:core:read scope."
+            String(localized: "These credentials are not allowed to list devices. An OAuth client needs the devices:core:read scope.")
         case .tailnetNotFound(let tailnet):
             tailnet == "-"
-                ? "Tailnet not found for these credentials."
-                : "Tailnet “\(tailnet)” was not found."
+                ? String(localized: "Tailnet not found for these credentials.")
+                : String(localized: "Tailnet “\(tailnet)” was not found.")
         case .rateLimited:
-            "Tailscale is receiving too many requests. Try again in a moment."
+            String(localized: "Tailscale is receiving too many requests. Try again in a moment.")
         case .server(let status, let message):
             if let message, !message.isEmpty {
-                "Tailscale returned an error (HTTP \(status)): \(message)"
+                String(localized: "Tailscale returned an error (HTTP \(String(status))): \(message)")
             } else {
-                "Tailscale returned an error (HTTP \(status))."
+                String(localized: "Tailscale returned an error (HTTP \(String(status))).")
             }
         case .unreadableResponse:
-            "Tailscale sent a response that could not be read."
+            String(localized: "Tailscale sent a response that could not be read.")
         case .notInstalled:
-            "The Tailscale app is not installed on this Mac."
+            String(localized: "The Tailscale app is not installed on this Mac.")
         case .notRunning:
-            "Tailscale is not running. Open Tailscale and connect, then try again."
+            String(localized: "Tailscale is not running. Open Tailscale and connect, then try again.")
         case .loggedOut:
-            "Tailscale is signed out. Sign in to Tailscale, then try again."
+            String(localized: "Tailscale is signed out. Sign in to Tailscale, then try again.")
         case .awaitingApproval:
-            "This Mac is waiting for a tailnet admin to approve it."
+            String(localized: "This Mac is waiting for a tailnet admin to approve it.")
         case .timedOut:
-            "Tailscale did not respond in time."
+            String(localized: "Tailscale did not respond in time.")
         case .commandFailed(let detail):
-            detail.isEmpty ? "Tailscale reported an error." : "Tailscale reported an error: \(detail)"
+            detail.isEmpty
+                ? String(localized: "Tailscale reported an error.")
+                : String(localized: "Tailscale reported an error: \(detail)")
         }
     }
 

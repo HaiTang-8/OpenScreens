@@ -245,8 +245,8 @@ private struct DiscoveredCard: View {
     private var accessibilityText: String {
         var parts = [computer.name, computer.kind.title, computer.subtitle]
         if let detail = computer.detail { parts.append(detail) }
-        if !computer.isOnline { parts.append("Offline") }
-        if saved != nil { parts.append("In your library") }
+        if !computer.isOnline { parts.append(String(localized: "Offline")) }
+        if saved != nil { parts.append(String(localized: "In your library")) }
         return parts.joined(separator: ", ")
     }
 }
@@ -287,9 +287,9 @@ private struct DiscoveredStatus: View {
 
     var body: some View {
         if !computer.isOnline {
-            StatusPill("Offline", color: .secondary)
+            StatusPill(String(localized: "Offline"), color: .secondary)
         } else if saved != nil {
-            StatusPill("In Library", systemName: "checkmark", color: .secondary)
+            StatusPill(String(localized: "In Library"), systemName: "checkmark", color: .secondary)
         } else if let detail = computer.detail {
             StatusPill(detail, systemName: computer.symbolName, color: .secondary)
         } else if computer.supportsSSH {

@@ -201,20 +201,20 @@ public enum QualityMode: String, Codable, CaseIterable, Identifiable, Sendable {
 
     public var title: String {
         switch self {
-        case .highPerformance: "High Performance"
-        case .standard: "Standard"
-        case .fullQuality: "Full Quality"
+        case .highPerformance: String(localized: "High Performance")
+        case .standard: String(localized: "Standard")
+        case .fullQuality: String(localized: "Full Quality")
         }
     }
 
     public var summary: String {
         switch self {
         case .highPerformance:
-            "Low-latency video with sound, HDR and a desktop that resizes to fit. Needs a Mac with Apple silicon and a fast connection."
+            String(localized: "Low-latency video with sound, HDR and a desktop that resizes to fit. Needs a Mac with Apple silicon and a fast connection.")
         case .standard:
-            "Reliable adaptive picture over any connection, including SSH tunnels and VPNs."
+            String(localized: "Reliable adaptive picture over any connection, including SSH tunnels and VPNs.")
         case .fullQuality:
-            "Pixel-perfect lossless picture. Uses more bandwidth."
+            String(localized: "Pixel-perfect lossless picture. Uses more bandwidth.")
         }
     }
 
@@ -244,8 +244,8 @@ public enum ResolutionMode: String, Codable, CaseIterable, Identifiable, Sendabl
 
     public var title: String {
         switch self {
-        case .matchWindow: "Fit This Display"
-        case .remote: "Remote Display"
+        case .matchWindow: String(localized: "Fit This Display")
+        case .remote: String(localized: "Remote Display")
         }
     }
 
@@ -267,9 +267,9 @@ public enum DisplayLayout: String, Codable, CaseIterable, Identifiable, Sendable
 
     public var title: String {
         switch self {
-        case .single: "One Display"
-        case .allCombined: "All Displays"
-        case .twoVirtual: "Two Virtual Displays"
+        case .single: String(localized: "One Display")
+        case .allCombined: String(localized: "All Displays")
+        case .twoVirtual: String(localized: "Two Virtual Displays")
         }
     }
 
@@ -321,9 +321,9 @@ public enum ScalingMode: String, Codable, CaseIterable, Identifiable, Sendable {
 
     public var title: String {
         switch self {
-        case .fit: "Fit"
-        case .fill: "Fill"
-        case .actualSize: "Actual Size"
+        case .fit: String(localized: "Fit")
+        case .fill: String(localized: "Fill")
+        case .actualSize: String(localized: "Actual Size")
         }
     }
 
@@ -351,8 +351,8 @@ public enum ColorDepth: String, Codable, CaseIterable, Identifiable, Sendable {
 
     public var title: String {
         switch self {
-        case .full: "Millions of Colours"
-        case .thousands: "Thousands of Colours"
+        case .full: String(localized: "Millions of Colours")
+        case .thousands: String(localized: "Thousands of Colours")
         }
     }
 
@@ -373,8 +373,8 @@ public enum CursorMode: String, Codable, CaseIterable, Identifiable, Sendable {
 
     public var title: String {
         switch self {
-        case .local: "Instant (Drawn Locally)"
-        case .remote: "Exact (Drawn Remotely)"
+        case .local: String(localized: "Instant (Drawn Locally)")
+        case .remote: String(localized: "Exact (Drawn Remotely)")
         }
     }
 
@@ -394,8 +394,8 @@ public enum TouchInputMode: String, Codable, CaseIterable, Identifiable, Sendabl
 
     public var title: String {
         switch self {
-        case .trackpad: "Trackpad"
-        case .touch: "Touch"
+        case .trackpad: String(localized: "Trackpad")
+        case .touch: String(localized: "Touch")
         }
     }
 
@@ -435,24 +435,24 @@ public enum KeyboardInputMode: String, Codable, CaseIterable, Identifiable, Send
 
     public func title(for kind: ComputerKind) -> String {
         switch self {
-        case .automatic: "Automatic"
-        case .keystrokes: kind.isApple ? "Key Positions" : "Option Is Alt"
-        case .unicode: "Option Types Characters"
+        case .automatic: String(localized: "Automatic")
+        case .keystrokes: kind.isApple ? String(localized: "Key Positions") : String(localized: "Option Is Alt")
+        case .unicode: String(localized: "Option Types Characters")
         }
     }
 
     public func explanation(for kind: ComputerKind) -> String {
         switch (self, kind.isApple) {
         case (.keystrokes, true):
-            "Sends which key you pressed, as Apple\u{2019}s Screen Sharing does, and the remote Mac\u{2019}s keyboard layout decides what it types."
+            String(localized: "Sends which key you pressed, as Apple\u{2019}s Screen Sharing does, and the remote Mac\u{2019}s keyboard layout decides what it types.")
         case (_, true):
-            "Types what your keyboard types, whichever keyboard layout the remote Mac uses."
+            String(localized: "Types what your keyboard types, whichever keyboard layout the remote Mac uses.")
         case (.automatic, false):
-            "Option works as Alt, except where your keyboard layout needs it to type a symbol such as @ or {."
+            String(localized: "Option works as Alt, except where your keyboard layout needs it to type a symbol such as @ or {.")
         case (.keystrokes, false):
-            "Option always works as Alt."
+            String(localized: "Option always works as Alt.")
         case (.unicode, false):
-            "Option always types the character your keyboard layout gives it, and never works as Alt."
+            String(localized: "Option always types the character your keyboard layout gives it, and never works as Alt.")
         }
     }
 
@@ -512,8 +512,8 @@ public enum SSHAuthentication: String, Codable, CaseIterable, Identifiable, Send
 
     public var title: String {
         switch self {
-        case .password: "Password"
-        case .key: "SSH Key"
+        case .password: String(localized: "Password")
+        case .key: String(localized: "SSH Key")
         }
     }
 

@@ -27,10 +27,10 @@ public struct KeyModifiers: OptionSet, Codable, Hashable, Sendable {
 
     public func title(of single: KeyModifiers, on kind: ComputerKind) -> String {
         switch single {
-        case .control: "Control"
-        case .option: kind.isApple ? "Option" : "Alt"
-        case .shift: "Shift"
-        case .command: kind.isApple ? "Command" : (kind == .windows ? "Windows" : "Super")
+        case .control: String(localized: "keyboard.modifier.control", defaultValue: "Control")
+        case .option: kind.isApple ? String(localized: "Option") : String(localized: "Alt")
+        case .shift: String(localized: "Shift")
+        case .command: kind.isApple ? String(localized: "Command") : (kind == .windows ? String(localized: "Windows") : String(localized: "Super"))
         default: ""
         }
     }
@@ -206,12 +206,38 @@ public enum SpecialKey: String, Codable, CaseIterable, Identifiable, Sendable {
 
     public var title: String {
         switch self {
+        case .returnKey: String(localized: "Return")
+        case .tab: String(localized: "Tab")
+        case .space: String(localized: "Space")
+        case .escape: String(localized: "Escape")
+        case .delete: String(localized: "keyboard.key.delete", defaultValue: "Delete")
+        case .forwardDelete: String(localized: "Forward Delete")
+        case .insert: String(localized: "Insert")
+        case .home: String(localized: "Home")
+        case .end: String(localized: "End")
+        case .pageUp: String(localized: "Page Up")
+        case .pageDown: String(localized: "Page Down")
+        case .left: String(localized: "Left Arrow")
+        case .right: String(localized: "Right Arrow")
+        case .up: String(localized: "Up Arrow")
+        case .down: String(localized: "Down Arrow")
+        case .printScreen: String(localized: "Print Screen")
+        case .scrollLock: String(localized: "Scroll Lock")
+        case .pause: String(localized: "Pause")
+        case .menu: String(localized: "Menu")
+        case .capsLock: String(localized: "Caps Lock")
+        }
+    }
+
+    /// Key cap label used in PC shortcut strings like `Win+Tab` and `Print Screen`.
+    fileprivate var pcKeyName: String {
+        switch self {
         case .returnKey: "Return"
         case .tab: "Tab"
         case .space: "Space"
-        case .escape: "Escape"
-        case .delete: "Delete"
-        case .forwardDelete: "Forward Delete"
+        case .escape: "Esc"
+        case .delete: "Backspace"
+        case .forwardDelete: "Del"
         case .insert: "Insert"
         case .home: "Home"
         case .end: "End"
@@ -336,11 +362,7 @@ public struct RemoteShortcut: Identifiable, Codable, Hashable, Sendable {
         if modifiers.contains(.shift) { parts.append("Shift") }
         if modifiers.contains(.command) { parts.append(kind == .windows ? "Win" : "Super") }
         let keyName: String = switch key {
-        case .special(.forwardDelete): "Del"
-        // The Mac's Delete key is what a PC keyboard calls Backspace.
-        case .special(.delete): "Backspace"
-        case .special(.escape): "Esc"
-        case .special(let special): special.title
+        case .special(let special): special.pcKeyName
         default: key.glyph
         }
         parts.append(keyName)
@@ -367,7 +389,7 @@ extension RemoteShortcut {
     // Stable identifiers so a built-in shortcut keeps its identity across launches.
     private static func make(
         _ index: Int,
-        _ name: String,
+        _ name: String.LocalizationValue,
         _ modifiers: KeyModifiers,
         _ key: RemoteKey,
         _ symbol: String
@@ -376,57 +398,63 @@ extension RemoteShortcut {
         let padded = String(repeating: "0", count: 12 - suffix.count) + suffix
         return RemoteShortcut(
             id: UUID(uuidString: "0F5C0000-0000-4000-8000-\(padded)") ?? UUID(),
-            name: name,
+            name: String(localized: name),
             modifiers: modifiers,
             key: key,
             symbolName: symbol)
     }
 
-    static let macShortcuts: [RemoteShortcut] = [
-        make(0x101, "Spotlight", [.command], .special(.space), "magnifyingglass"),
-        make(0x102, "App Switcher", [.command], .special(.tab), "rectangle.on.rectangle"),
-        make(0x103, "Mission Control", [.control], .special(.up), "rectangle.3.group"),
-        make(0x104, "App Exposé", [.control], .special(.down), "rectangle.stack"),
-        make(0x105, "Show Desktop", [], .function(11), "menubar.dock.rectangle"),
-        make(0x106, "Previous Space", [.control], .special(.left), "arrow.left.square"),
-        make(0x107, "Next Space", [.control], .special(.right), "arrow.right.square"),
-        make(0x108, "Hide Application", [.command], .character("h"), "eye.slash"),
-        make(0x109, "Quit Application", [.command], .character("q"), "xmark.square"),
-        make(0x10A, "Close Window", [.command], .character("w"), "xmark.rectangle"),
-        make(0x10B, "Force Quit", [.option, .command], .special(.escape), "exclamationmark.octagon"),
-        make(0x10C, "Screenshot", [.shift, .command], .character("5"), "camera.viewfinder"),
-        make(0x10D, "Lock Screen", [.control, .command], .character("q"), "lock"),
-        make(0x10E, "Toggle Dock", [.option, .command], .character("d"), "dock.rectangle"),
-        make(0x10F, "Emoji Picker", [.control, .command], .special(.space), "face.smiling"),
-    ]
+    static var macShortcuts: [RemoteShortcut] {
+        [
+            make(0x101, "Spotlight", [.command], .special(.space), "magnifyingglass"),
+            make(0x102, "App Switcher", [.command], .special(.tab), "rectangle.on.rectangle"),
+            make(0x103, "Mission Control", [.control], .special(.up), "rectangle.3.group"),
+            make(0x104, "App Exposé", [.control], .special(.down), "rectangle.stack"),
+            make(0x105, "Show Desktop", [], .function(11), "menubar.dock.rectangle"),
+            make(0x106, "Previous Space", [.control], .special(.left), "arrow.left.square"),
+            make(0x107, "Next Space", [.control], .special(.right), "arrow.right.square"),
+            make(0x108, "Hide Application", [.command], .character("h"), "eye.slash"),
+            make(0x109, "Quit Application", [.command], .character("q"), "xmark.square"),
+            make(0x10A, "Close Window", [.command], .character("w"), "xmark.rectangle"),
+            make(0x10B, "Force Quit", [.option, .command], .special(.escape), "exclamationmark.octagon"),
+            make(0x10C, "Screenshot", [.shift, .command], .character("5"), "camera.viewfinder"),
+            make(0x10D, "Lock Screen", [.control, .command], .character("q"), "lock"),
+            make(0x10E, "Toggle Dock", [.option, .command], .character("d"), "dock.rectangle"),
+            make(0x10F, "Emoji Picker", [.control, .command], .special(.space), "face.smiling"),
+        ]
+    }
 
-    static let windowsShortcuts: [RemoteShortcut] = [
-        make(0x201, "Ctrl+Alt+Del", [.control, .option], .special(.forwardDelete), "exclamationmark.shield"),
-        make(0x202, "Start Menu", [.control], .special(.escape), "square.grid.2x2"),
-        make(0x203, "Switch Windows", [.option], .special(.tab), "rectangle.on.rectangle"),
-        make(0x204, "Task View", [.command], .special(.tab), "rectangle.3.group"),
-        make(0x205, "Show Desktop", [.command], .character("d"), "menubar.dock.rectangle"),
-        make(0x206, "File Explorer", [.command], .character("e"), "folder"),
-        make(0x207, "Run", [.command], .character("r"), "play.rectangle"),
-        make(0x208, "Task Manager", [.control, .shift], .special(.escape), "chart.bar"),
-        make(0x209, "Close Window", [.option], .function(4), "xmark.rectangle"),
-        make(0x20A, "Lock", [.command], .character("l"), "lock"),
-        make(0x20B, "Settings", [.command], .character("i"), "gearshape"),
-        make(0x20C, "Screenshot", [.shift, .command], .character("s"), "camera.viewfinder"),
-        make(0x20D, "Print Screen", [], .special(.printScreen), "printer"),
-    ]
+    static var windowsShortcuts: [RemoteShortcut] {
+        [
+            make(0x201, "Ctrl+Alt+Del", [.control, .option], .special(.forwardDelete), "exclamationmark.shield"),
+            make(0x202, "Start Menu", [.control], .special(.escape), "square.grid.2x2"),
+            make(0x203, "Switch Windows", [.option], .special(.tab), "rectangle.on.rectangle"),
+            make(0x204, "Task View", [.command], .special(.tab), "rectangle.3.group"),
+            make(0x205, "Show Desktop", [.command], .character("d"), "menubar.dock.rectangle"),
+            make(0x206, "File Explorer", [.command], .character("e"), "folder"),
+            make(0x207, "Run", [.command], .character("r"), "play.rectangle"),
+            make(0x208, "Task Manager", [.control, .shift], .special(.escape), "chart.bar"),
+            make(0x209, "Close Window", [.option], .function(4), "xmark.rectangle"),
+            make(0x20A, "Lock", [.command], .character("l"), "lock"),
+            make(0x20B, "Settings", [.command], .character("i"), "gearshape"),
+            make(0x20C, "Screenshot", [.shift, .command], .character("s"), "camera.viewfinder"),
+            make(0x20D, "Print Screen", [], .special(.printScreen), "printer"),
+        ]
+    }
 
-    static let linuxShortcuts: [RemoteShortcut] = [
-        make(0x301, "Ctrl+Alt+Del", [.control, .option], .special(.forwardDelete), "exclamationmark.shield"),
-        make(0x302, "Activities", [.command], .special(.space), "square.grid.2x2"),
-        make(0x303, "Switch Windows", [.option], .special(.tab), "rectangle.on.rectangle"),
-        make(0x304, "Terminal", [.control, .option], .character("t"), "terminal"),
-        make(0x305, "Close Window", [.option], .function(4), "xmark.rectangle"),
-        make(0x306, "Run Command", [.option], .function(2), "play.rectangle"),
-        make(0x307, "Lock", [.command], .character("l"), "lock"),
-        make(0x308, "Show Desktop", [.command], .character("d"), "menubar.dock.rectangle"),
-        make(0x309, "Print Screen", [], .special(.printScreen), "printer"),
-        make(0x30A, "Virtual Console 1", [.control, .option], .function(1), "1.square"),
-        make(0x30B, "Virtual Console 7", [.control, .option], .function(7), "7.square"),
-    ]
+    static var linuxShortcuts: [RemoteShortcut] {
+        [
+            make(0x301, "Ctrl+Alt+Del", [.control, .option], .special(.forwardDelete), "exclamationmark.shield"),
+            make(0x302, "Activities", [.command], .special(.space), "square.grid.2x2"),
+            make(0x303, "Switch Windows", [.option], .special(.tab), "rectangle.on.rectangle"),
+            make(0x304, "Terminal", [.control, .option], .character("t"), "terminal"),
+            make(0x305, "Close Window", [.option], .function(4), "xmark.rectangle"),
+            make(0x306, "Run Command", [.option], .function(2), "play.rectangle"),
+            make(0x307, "Lock", [.command], .character("l"), "lock"),
+            make(0x308, "Show Desktop", [.command], .character("d"), "menubar.dock.rectangle"),
+            make(0x309, "Print Screen", [], .special(.printScreen), "printer"),
+            make(0x30A, "Virtual Console 1", [.control, .option], .function(1), "1.square"),
+            make(0x30B, "Virtual Console 7", [.control, .option], .function(7), "7.square"),
+        ]
+    }
 }

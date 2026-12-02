@@ -144,7 +144,7 @@ public actor SFTPClient {
         var prefix = try await stream.read(exactly: MemoryLayout<UInt32>.size)
             .makeBuffer(allocator: allocator)
         guard let length = prefix.readInteger(as: UInt32.self) else {
-            throw SFTPError.invalidResponse("a truncated packet")
+            throw SFTPError.invalidResponse(String(localized: "a truncated packet"))
         }
         try SFTPPacketCodec.validate(length: length)
         let body = try await stream.read(exactly: Int(length)).makeBuffer(allocator: allocator)
@@ -339,7 +339,7 @@ public actor SFTPClient {
         if case .status(_, let code, let message, _) = reply, code != .ok {
             return .status(code: code, message: message)
         }
-        return .invalidResponse("a reply that does not fit the request")
+        return .invalidResponse(String(localized: "a reply that does not fit the request"))
     }
 
     // MARK: Paths
@@ -353,7 +353,7 @@ public actor SFTPClient {
             throw Self.failure(for: reply)
         }
         guard let path = entry.filename else {
-            throw SFTPError.invalidResponse("a path that is not UTF-8")
+            throw SFTPError.invalidResponse(String(localized: "a path that is not UTF-8"))
         }
         return path
     }
@@ -430,7 +430,7 @@ public actor SFTPClient {
                     }
                     guard listedBytes <= Self.maximumListingBytes else {
                         throw SFTPError.invalidResponse(
-                            "a folder listing of more than \(Self.maximumListingBytes / (1024 * 1024)) MB")
+                            String(localized: "a folder listing of more than \(String(Self.maximumListingBytes / (1024 * 1024))) MB"))
                     }
                     for entry in batch {
                         // A name that is not text cannot be shown, and cannot
@@ -692,7 +692,7 @@ public actor SFTPClient {
             // would let the server decide how much is held here at once.
             guard data.readableBytes <= length else {
                 throw SFTPError.invalidResponse(
-                    "\(data.readableBytes) bytes in answer to a read of \(length)")
+                    String(localized: "\(String(data.readableBytes)) bytes in answer to a read of \(String(length))"))
             }
             return data
         case .status(_, .endOfFile, _, _):
