@@ -160,11 +160,11 @@ public enum ComputerKind: String, Codable, CaseIterable, Identifiable, Sendable 
 
     public var title: String {
         switch self {
-        case .mac: String(localized: "Mac")
-        case .windows: String(localized: "Windows PC")
-        case .linux: String(localized: "Linux")
-        case .raspberryPi: String(localized: "Raspberry Pi")
-        case .other: String(localized: "Other")
+        case .mac: "Mac"
+        case .windows: "Windows PC"
+        case .linux: "Linux"
+        case .raspberryPi: "Raspberry Pi"
+        case .other: "Other"
         }
     }
 
@@ -196,16 +196,8 @@ public enum ComputerTint: String, Codable, CaseIterable, Identifiable, Sendable 
 
     public var title: String {
         switch self {
-        case .automatic: String(localized: "Automatic")
-        case .blue: String(localized: "Blue")
-        case .purple: String(localized: "Purple")
-        case .pink: String(localized: "Pink")
-        case .red: String(localized: "Red")
-        case .orange: String(localized: "Orange")
-        case .yellow: String(localized: "Yellow")
-        case .green: String(localized: "Green")
-        case .teal: String(localized: "Teal")
-        case .graphite: String(localized: "Graphite")
+        case .automatic: "Automatic"
+        default: rawValue.capitalized
         }
     }
 

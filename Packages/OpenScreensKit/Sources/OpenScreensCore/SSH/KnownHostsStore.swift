@@ -122,6 +122,13 @@ public final class KnownHostsStore: Sendable {
         case sshServers
         /// Screen sharing servers that present a certificate or a key.
         case screenSharingServers
+
+        fileprivate var list: String {
+            switch self {
+            case .sshServers: "The list of trusted SSH servers"
+            case .screenSharingServers: "The list of trusted screen sharing servers"
+            }
+        }
     }
 
     /// Serialises every read-modify-write of a known hosts file in this
@@ -320,13 +327,8 @@ public final class KnownHostsStore: Sendable {
             // Nothing has been trusted yet.
             return Document()
         } catch {
-            let reason = switch subject {
-            case .sshServers:
-                String(localized: "The list of trusted SSH servers could not be read. \(error.localizedDescription)")
-            case .screenSharingServers:
-                String(localized: "The list of trusted screen sharing servers could not be read. \(error.localizedDescription)")
-            }
-            throw Unreadable(reason: reason)
+            throw Unreadable(
+                reason: "\(subject.list) could not be read. \(error.localizedDescription)")
         }
         let decoder = JSONDecoder()
         // A newer layout may be arranged differently, or record things this
@@ -334,22 +336,12 @@ public final class KnownHostsStore: Sendable {
         // back.
         if let layout = try? decoder.decode(Layout.self, from: data),
            layout.schemaVersion > Document.currentSchemaVersion {
-            let reason = switch subject {
-            case .sshServers:
-                String(localized: "The list of trusted SSH servers was saved by a newer version of OpenScreens, which this version cannot read.")
-            case .screenSharingServers:
-                String(localized: "The list of trusted screen sharing servers was saved by a newer version of OpenScreens, which this version cannot read.")
-            }
-            throw Unreadable(reason: reason)
+            throw Unreadable(
+                reason: "\(subject.list) was saved by a newer version of OpenScreens, "
+                    + "which this version cannot read.")
         }
         guard let document = try? decoder.decode(Document.self, from: data) else {
-            let reason = switch subject {
-            case .sshServers:
-                String(localized: "The list of trusted SSH servers is damaged and cannot be read.")
-            case .screenSharingServers:
-                String(localized: "The list of trusted screen sharing servers is damaged and cannot be read.")
-            }
-            throw Unreadable(reason: reason)
+            throw Unreadable(reason: "\(subject.list) is damaged and cannot be read.")
         }
         return document
     }

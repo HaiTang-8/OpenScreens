@@ -202,19 +202,17 @@ struct FileFetchTarget: View {
 
     static var deviceName: String {
         #if os(macOS)
-        String(localized: "This Mac")
+        "This Mac"
         #else
-        UIDevice.current.userInterfaceIdiom == .pad
-            ? String(localized: "This iPad")
-            : String(localized: "This iPhone")
+        UIDevice.current.userInterfaceIdiom == .pad ? "This iPad" : "This iPhone"
         #endif
     }
 
     static func summary(of names: [String]) -> String {
         switch names.count {
-        case 0: String(localized: "Files")
+        case 0: "Files"
         case 1: names[0]
-        default: String(localized: "\(names[0]) and \(names.count - 1) more")
+        default: "\(names[0]) and \(names.count - 1) more"
         }
     }
 }
@@ -302,7 +300,7 @@ private struct FileTransferRow: View {
         #endif
     }
 
-    private func iconButton(_ label: LocalizedStringKey, systemName: String, action: @escaping () -> Void) -> some View {
+    private func iconButton(_ label: String, systemName: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: systemName)
                 .symbolRenderingMode(.hierarchical)
@@ -342,35 +340,30 @@ private struct FileTransferRow: View {
         case .dragging:
             return ""
         case .preparing:
-            return transfer.direction == .upload
-                ? String(localized: "Waiting for the Mac…")
-                : String(localized: "Starting…")
+            return transfer.direction == .upload ? "Waiting for the Mac…" : "Starting…"
         case .transferring:
             let done = ByteCountFormatter.string(fromByteCount: transfer.completedBytes, countStyle: .file)
             guard transfer.totalBytes > 0 else { return done }
             let total = ByteCountFormatter.string(fromByteCount: transfer.totalBytes, countStyle: .file)
-            return String(localized: "\(done) of \(total)")
+            return "\(done) of \(total)"
         case .completed:
             switch transfer.direction {
             case .upload:
                 if let folder = transfer.remoteFolder, !folder.isEmpty {
-                    let folderName = (folder as NSString).lastPathComponent
-                    return String(localized: "Copied to \(folderName) on the Mac")
+                    return "Copied to \((folder as NSString).lastPathComponent) on the Mac"
                 }
-                return String(localized: "Copied to the Mac")
+                return "Copied to the Mac"
             case .download:
                 #if os(macOS)
-                return kept.isEmpty
-                    ? String(localized: "Copied")
-                    : String(localized: "In your Downloads folder")
+                return kept.isEmpty ? "Copied" : "In your Downloads folder"
                 #else
-                return String(localized: "Ready to save")
+                return "Ready to save"
                 #endif
             }
         case .failed(let message):
             return message
         case .cancelled:
-            return String(localized: "Cancelled")
+            return "Cancelled"
         }
     }
 }

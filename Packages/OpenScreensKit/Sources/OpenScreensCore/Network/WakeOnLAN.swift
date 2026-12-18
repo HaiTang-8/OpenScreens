@@ -121,19 +121,17 @@ extension WakeOnLANError: LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .invalidBroadcastAddress(let address):
-            String(localized: "“\(address)” is not an IPv4 address the wake-up packet can be sent to.")
+            "“\(address)” is not an IPv4 address the wake-up packet can be sent to."
         case .socketFailed(let code):
-            String(localized: "The network could not be used to send the wake-up packet (\(Self.message(for: code))).")
+            "The network could not be used to send the wake-up packet (\(Self.message(for: code)))."
         case .sendFailed(let code):
-            String(localized: "The wake-up packet could not be sent (\(Self.message(for: code))).")
+            "The wake-up packet could not be sent (\(Self.message(for: code)))."
         }
     }
 
     private static func message(for code: Int32) -> String {
         var buffer = [CChar](repeating: 0, count: 256)
-        guard strerror_r(code, &buffer, buffer.count) == 0 else {
-            return String(localized: "error \(String(code))")
-        }
+        guard strerror_r(code, &buffer, buffer.count) == 0 else { return "error \(code)" }
         let length = buffer.firstIndex(of: 0) ?? buffer.count
         return String(decoding: buffer[..<length].map { UInt8(bitPattern: $0) }, as: UTF8.self)
     }

@@ -85,7 +85,7 @@ public struct SettingsView: View {
 
     #if os(iOS)
     private func link<Destination: View>(
-        _ title: LocalizedStringKey,
+        _ title: String,
         _ symbol: String,
         @ViewBuilder destination: @escaping () -> Destination
     ) -> some View {
@@ -234,14 +234,6 @@ private struct ShortcutEditor: View {
         case special = "Special Key"
         case function = "Function Key"
         var id: Self { self }
-
-        var title: String {
-            switch self {
-            case .character: String(localized: "Character")
-            case .special: String(localized: "Special Key")
-            case .function: String(localized: "Function Key")
-            }
-        }
     }
 
     @State private var keyKind = KeyKind.character
@@ -273,10 +265,10 @@ private struct ShortcutEditor: View {
                     modifierToggle("⇧  Shift", .shift)
                     modifierToggle("⌘  Command / Windows", .command)
                 }
-                Section(String(localized: "shortcut.editor.key", defaultValue: "Key")) {
-                    Picker(String(localized: "shortcut.editor.keyType", defaultValue: "Type"), selection: $keyKind) {
+                Section("Key") {
+                    Picker("Type", selection: $keyKind) {
                         ForEach(KeyKind.allCases) { kind in
-                            Text(kind.title).tag(kind)
+                            Text(kind.rawValue).tag(kind)
                         }
                     }
                     .pickerStyle(.segmented)
@@ -292,13 +284,13 @@ private struct ShortcutEditor: View {
                                 if value.count > 1 { character = String(value.suffix(1)) }
                             }
                     case .special:
-                        Picker(String(localized: "shortcut.editor.key", defaultValue: "Key"), selection: $special) {
+                        Picker("Key", selection: $special) {
                             ForEach(SpecialKey.allCases) { key in
                                 Text(key.title).tag(key)
                             }
                         }
                     case .function:
-                        Picker(String(localized: "shortcut.editor.key", defaultValue: "Key"), selection: $function) {
+                        Picker("Key", selection: $function) {
                             ForEach(1...20, id: \.self) { number in
                                 Text("F\(number)").tag(number)
                             }
@@ -350,7 +342,7 @@ private struct ShortcutEditor: View {
         }
     }
 
-    private func modifierToggle(_ title: LocalizedStringKey, _ modifier: KeyModifiers) -> some View {
+    private func modifierToggle(_ title: String, _ modifier: KeyModifiers) -> some View {
         Toggle(title, isOn: Binding(
             get: { shortcut.modifiers.contains(modifier) },
             set: { isOn in
@@ -450,7 +442,7 @@ struct PrivacySettingsPane: View {
             do {
                 try model.library.importBackup(Data(contentsOf: url), strategy: .merge)
             } catch {
-                importError = String(localized: "That file is not an OpenScreens library backup.")
+                importError = "That file is not an OpenScreens library backup."
             }
         }
         .alert("Couldn't Import", isPresented: Binding(
@@ -480,12 +472,11 @@ struct PrivacySettingsPane: View {
 
     private var syncStatus: String {
         switch model.sync.status {
-        case .disabled: String(localized: "Off")
-        case .unavailable: String(localized: "iCloud is not available on this device")
-        case .syncing: String(localized: "Syncing…")
+        case .disabled: "Off"
+        case .unavailable: "iCloud is not available on this device"
+        case .syncing: "Syncing…"
         case .idle(let lastSync):
-            lastSync.map { String(localized: "Synced \($0.formatted(.relative(presentation: .named)))") }
-                ?? String(localized: "Up to date")
+            lastSync.map { "Synced \($0.formatted(.relative(presentation: .named)))" } ?? "Up to date"
         case .failed(let message): message
         }
     }
@@ -495,7 +486,7 @@ struct PrivacySettingsPane: View {
         do {
             try model.library.importBackup(data, strategy: .merge)
         } catch {
-            importError = String(localized: "That backup could not be read.")
+            importError = "That backup could not be read."
         }
     }
 }
@@ -525,7 +516,7 @@ struct AboutPane: View {
         let info = Bundle.main.infoDictionary
         let short = info?["CFBundleShortVersionString"] as? String ?? "1.0"
         let build = info?["CFBundleVersion"] as? String ?? "1"
-        return String(localized: "Version \(short) (\(build))")
+        return "Version \(short) (\(build))"
     }
 
     var body: some View {
@@ -578,7 +569,7 @@ struct AboutPane: View {
         .formStyle(.grouped)
     }
 
-    private func acknowledgement(_ name: String, _ detail: LocalizedStringKey) -> some View {
+    private func acknowledgement(_ name: String, _ detail: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(name)
                 .font(.body.weight(.medium))

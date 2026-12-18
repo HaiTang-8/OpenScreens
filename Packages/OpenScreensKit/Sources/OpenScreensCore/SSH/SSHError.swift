@@ -52,27 +52,28 @@ extension SSHError: LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .connectionFailed(let reason):
-            String(localized: "Could not connect over SSH: \(reason)")
+            "Could not connect over SSH: \(reason)"
         case .timeout:
-            String(localized: "The SSH server did not respond in time.")
+            "The SSH server did not respond in time."
         case .hostKeyRejected(let fingerprint):
-            String(localized: "The SSH server's identity was not accepted (\(fingerprint)).")
+            "The SSH server's identity was not accepted (\(fingerprint))."
         case .knownHostsUnreadable(let reason):
-            String(localized: "The SSH server's identity could not be checked. \(reason)")
+            "The SSH server's identity could not be checked. \(reason)"
         case .authenticationFailed(.credentialsRejected):
-            String(localized: "The SSH server rejected the password or key.")
+            "The SSH server rejected the password or key."
         case .authenticationFailed(.noMoreMethods(let serverAccepts)):
             if serverAccepts.isEmpty {
-                String(localized: "The SSH server does not accept this sign-in method.")
+                "The SSH server does not accept this sign-in method."
             } else {
-                String(localized: "The SSH server does not accept this sign-in method. It accepts: \(serverAccepts.joined(separator: ", ")).")
+                "The SSH server does not accept this sign-in method. "
+                    + "It accepts: \(serverAccepts.joined(separator: ", "))."
             }
         case .channelOpenRefused(let reason):
-            String(localized: "The SSH server could not open the connection: \(reason)")
+            "The SSH server could not open the connection: \(reason)"
         case .subsystemUnavailable(let name):
-            String(localized: "The SSH server does not provide \(name).")
+            "The SSH server does not provide \(name)."
         case .closed:
-            String(localized: "The SSH connection is closed.")
+            "The SSH connection is closed."
         }
     }
 }
@@ -123,7 +124,7 @@ extension SSHError {
         case .posix(let code):
             "\(String(cString: strerror(code.rawValue))) (errno \(code.rawValue))"
         case .dns:
-            String(localized: "The server's name could not be found (DNS error \(error.debugDescription))")
+            "The server's name could not be found (DNS error \(error.debugDescription))"
         default:
             error.debugDescription
         }
@@ -147,7 +148,8 @@ extension SSHError {
             // swift-nio-ssh speaks a deliberately small, modern set: Curve25519
             // and NIST ECDH, Ed25519 and ECDSA host keys, AES-GCM.
             return SSHError.connectionFailed(
-                String(localized: "The server and OpenScreens have no SSH algorithms in common. The server may only offer RSA host keys or legacy ciphers."))
+                "The server and OpenScreens have no SSH algorithms in common. "
+                    + "The server may only offer RSA host keys or legacy ciphers.")
         default:
             return isClosure(error) ? SSHError.closed : SSHError.connectionFailed(describe(error))
         }
@@ -199,17 +201,17 @@ extension SSHError {
         let meaning: String
         switch code {
         case 1:
-            meaning = String(localized: "Not permitted by the server's configuration")
+            meaning = "Not permitted by the server's configuration"
         case 2:
             // The server tried and failed; its text is the reason it got,
             // such as "Connection refused".
-            return text.isEmpty ? String(localized: "The server could not reach the destination") : text
+            return text.isEmpty ? "The server could not reach the destination" : text
         case 3:
-            meaning = String(localized: "Not supported by the server")
+            meaning = "Not supported by the server"
         case 4:
-            meaning = String(localized: "The server is out of resources")
+            meaning = "The server is out of resources"
         default:
-            meaning = String(localized: "Reason code \(String(code))")
+            meaning = "Reason code \(code)"
         }
         return text.isEmpty ? meaning : "\(meaning) (\(text))"
     }

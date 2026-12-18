@@ -67,26 +67,26 @@ extension SFTPError: LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .status(.noSuchFile, _):
-            String(localized: "The file or folder does not exist on the server.")
+            "The file or folder does not exist on the server."
         case .status(.permissionDenied, _):
-            String(localized: "The server did not permit the operation.")
+            "The server did not permit the operation."
         case .status(.operationUnsupported, _):
-            String(localized: "The server does not support this operation.")
+            "The server does not support this operation."
         case .status(let code, let message):
-            Self.shown(message).map { String(localized: "The server could not complete the operation: \($0)") }
-                ?? String(localized: "The server could not complete the operation (code \(String(code.rawValue))).")
+            Self.shown(message).map { "The server could not complete the operation: \($0)" }
+                ?? "The server could not complete the operation (code \(code.rawValue))."
         case .unsupportedVersion(let version):
-            String(localized: "The server uses SFTP version \(String(version)), which is not supported.")
+            "The server uses SFTP version \(version), which is not supported."
         case .invalidResponse(let detail):
-            String(localized: "The server sent an invalid response: \(detail)")
+            "The server sent an invalid response: \(detail)"
         case .connectionClosed:
-            String(localized: "The file transfer connection is closed.")
+            "The file transfer connection is closed."
         case .connectionFailed(let reason):
-            String(localized: "The file transfer connection failed: \(reason)")
+            "The file transfer connection failed: \(reason)"
         case .localFile(let path, let reason):
-            String(localized: "“\(path)”: \(reason)")
+            "“\(path)”: \(reason)"
         case .tooManyEntries(let limit):
-            String(localized: "The folder holds more than \(limit.formatted()) items, which is more than can be handled at once.")
+            "The folder holds more than \(limit.formatted()) items, which is more than can be handled at once."
         }
     }
 

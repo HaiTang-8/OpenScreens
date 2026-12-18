@@ -64,7 +64,7 @@ public struct SSHPrivateKey: Sendable {
             throw error
         } catch {
             // The only other error is the wire reader running out of bytes.
-            throw .malformed(String(localized: "The key data ends unexpectedly."))
+            throw .malformed("The key data ends unexpectedly.")
         }
     }
 
@@ -221,19 +221,22 @@ extension SSHKeyError: LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .malformed(let detail):
-            String(localized: "This is not a usable OpenSSH private key. \(detail)")
+            "This is not a usable OpenSSH private key. \(detail)"
         case .unsupportedKeyType(let kind):
-            String(localized: "\(kind) keys are not supported; use an Ed25519 or ECDSA key.")
+            "\(kind) keys are not supported; use an Ed25519 or ECDSA key."
         case .unsupportedFormat(.pem):
-            String(localized: "This key is in the older PEM format. Convert it to OpenSSH format with “ssh-keygen -p -f <key file>” and try again.")
+            "This key is in the older PEM format. Convert it to OpenSSH format with "
+                + "“ssh-keygen -p -f <key file>” and try again."
         case .unsupportedFormat(.putty):
-            String(localized: "PuTTY key files are not supported. Export the key from PuTTYgen in OpenSSH format and try again.")
+            "PuTTY key files are not supported. Export the key from PuTTYgen in "
+                + "OpenSSH format and try again."
         case .unsupportedCipher(let name):
-            String(localized: "This key is protected with \(name), which is not supported. Protect it with “ssh-keygen -p -f <key file>” using the default settings and try again.")
+            "This key is protected with \(name), which is not supported. Protect it "
+                + "with “ssh-keygen -p -f <key file>” using the default settings and try again."
         case .passphraseRequired:
-            String(localized: "This key is protected by a passphrase.")
+            "This key is protected by a passphrase."
         case .wrongPassphrase:
-            String(localized: "The passphrase is not correct.")
+            "The passphrase is not correct."
         }
     }
 }

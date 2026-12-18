@@ -70,7 +70,7 @@ struct TrackpadDeck: View {
 }
 
 private struct DeckButton: View {
-    let title: LocalizedStringKey
+    let title: String
     let action: () -> Void
 
     var body: some View {

@@ -74,8 +74,8 @@ struct WhatsNewSheet: View {
     let onDone: () -> Void
 
     private var title: String {
-        guard let newest = entries.first else { return String(localized: "What's New") }
-        return String(localized: "What's New in OpenScreens \(newest.version.description)")
+        guard let newest = entries.first else { return "What's New" }
+        return "What's New in OpenScreens \(newest.version)"
     }
 
     var body: some View {
@@ -343,7 +343,7 @@ struct UpdateSheet: View {
                 .glassButtonStyle()
             }
         case .preparing(_, let amount):
-            progress(String(localized: "Checking and unpacking the download…"), value: amount) {
+            progress("Checking and unpacking the download…", value: amount) {
                 EmptyView()
             }
         case .readyToInstall:
@@ -532,11 +532,11 @@ struct UpdatesSettingsPane: View {
 enum UpdateWording {
     static func title(for phase: UpdateModel.Phase, release: UpdateModel.Release) -> String {
         switch phase {
-        case .downloading: String(localized: "Downloading OpenScreens \(release.version)")
-        case .preparing: String(localized: "Preparing OpenScreens \(release.version)")
-        case .readyToInstall: String(localized: "OpenScreens \(release.version) is ready to install")
-        case .installing: String(localized: "Installing OpenScreens \(release.version)")
-        default: String(localized: "OpenScreens \(release.version) is available")
+        case .downloading: "Downloading OpenScreens \(release.version)"
+        case .preparing: "Preparing OpenScreens \(release.version)"
+        case .readyToInstall: "OpenScreens \(release.version) is ready to install"
+        case .installing: "Installing OpenScreens \(release.version)"
+        default: "OpenScreens \(release.version) is available"
         }
     }
 
@@ -544,14 +544,11 @@ enum UpdateWording {
         for phase: UpdateModel.Phase, current: String, isWaitingForQuit: Bool = false
     ) -> String {
         switch phase {
-        case .readyToInstall: String(localized: "The app closes and opens again.")
+        case .readyToInstall: "The app closes and opens again."
         case .installing where isWaitingForQuit:
-            String(localized: "Quit OpenScreens to finish. It opens again by itself.")
-        case .installing: String(localized: "The app will open again by itself.")
-        default:
-            current.isEmpty
-                ? String(localized: "A newer version than this one.")
-                : String(localized: "You have \(current).")
+            "Quit OpenScreens to finish. It opens again by itself."
+        case .installing: "The app will open again by itself."
+        default: current.isEmpty ? "A newer version than this one." : "You have \(current)."
         }
     }
 
@@ -560,7 +557,7 @@ enum UpdateWording {
     static func facts(about release: UpdateModel.Release, current: String) -> String {
         var facts: [String] = []
         if !current.isEmpty {
-            facts.append(String(localized: "You have \(current)"))
+            facts.append("You have \(current)")
         }
         if release.byteCount > 0 {
             facts.append(size(release.byteCount))
@@ -583,26 +580,23 @@ enum UpdateWording {
     }
 
     static func downloaded(_ received: UInt64, of expected: UInt64) -> String {
-        guard expected > 0 else { return String(localized: "Downloading… \(size(received))") }
-        return String(localized: "Downloading… \(size(min(received, expected))) of \(size(expected))")
+        guard expected > 0 else { return "Downloading… \(size(received))" }
+        return "Downloading… \(size(min(received, expected))) of \(size(expected))"
     }
 
     /// What happens once an update the user chose has been downloaded and
     /// checked.
     static func whatFollows(connectedSessions: Int) -> String {
         connectedSessions == 0
-            ? String(localized: "When it is ready, OpenScreens closes and opens again.")
-            : String(localized: "When it is ready you are asked before OpenScreens closes, because a session is open.")
+            ? "When it is ready, OpenScreens closes and opens again."
+            : "When it is ready you are asked before OpenScreens closes, because a session is open."
     }
 
     static func relaunchWarning(connectedSessions: Int) -> String {
         switch connectedSessions {
-        case 0:
-            String(localized: "OpenScreens closes and opens again.")
-        case 1:
-            String(localized: "OpenScreens closes and opens again. The session that is open will be disconnected.")
-        default:
-            String(localized: "OpenScreens closes and opens again. The \(connectedSessions) sessions that are open will be disconnected.")
+        case 0: "OpenScreens closes and opens again."
+        case 1: "OpenScreens closes and opens again. The session that is open will be disconnected."
+        default: "OpenScreens closes and opens again. The \(connectedSessions) sessions that are open will be disconnected."
         }
     }
 
@@ -611,17 +605,17 @@ enum UpdateWording {
             return title(for: phase, release: release)
         }
         switch phase {
-        case .checking: return String(localized: "Checking for updates…")
-        case .failed: return String(localized: "The last check did not go through")
+        case .checking: return "Checking for updates…"
+        case .failed: return "The last check did not go through"
         default: return current.isEmpty ? "OpenScreens" : "OpenScreens \(current)"
         }
     }
 
     static func lastChecked(_ date: Date?, now: Date = .now) -> String {
-        guard let date else { return String(localized: "Not checked yet.") }
+        guard let date else { return "Not checked yet." }
         if now.timeIntervalSince(date) < 90 {
-            return String(localized: "Checked just now.")
+            return "Checked just now."
         }
-        return String(localized: "Last checked \(date.formatted(.relative(presentation: .named))).")
+        return "Last checked \(date.formatted(.relative(presentation: .named)))."
     }
 }
