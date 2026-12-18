@@ -146,3 +146,39 @@ final class AppleStateChangeTests: XCTestCase {
         XCTAssertEqual(AppleStateChange.payloadSize(header: slice), 4)
     }
 }
+
+/// The bytes of a Mac's own trackpad gestures, laid out as Apple's viewer
+/// lays them out and as screensharingd reads them.
+final class AppleTrackpadGestureTests: XCTestCase {
+    func testAPinchIsVersionTwoWithItsPhaseAndMask() {
+        let data = ClientMessage.appleTrackpadGesture(
+            .magnify(0.25, phase: .began, x: 0x0102, y: 0x0304)).serialize()
+
+        XCTAssertEqual(data.count, 36)
+        XCTAssertEqual(Array(data.prefix(8)), [0x17, 0x00, 0x00, 0x20, 0x00, 0x02, 0x00, 0x03])
+        XCTAssertEqual(Array(data[8..<16]), [0x3f, 0xd0, 0, 0, 0, 0, 0, 0], "0.25 as a big-endian f64")
+        XCTAssertEqual(Array(data[16..<20]), [0x01, 0x02, 0x03, 0x04])
+        XCTAssertEqual(Array(data[20..<28]), [0, 0, 0, 0, 0, 0, 0, 1], "began")
+        XCTAssertEqual(Array(data[28..<36]), [0, 0, 0, 0, 0, 0, 0, 4])
+    }
+
+    func testATurnIsLaidOutAsAPinchIs() {
+        let data = ClientMessage.appleTrackpadGesture(
+            .rotate(-15, phase: .changed, x: 10, y: 20)).serialize()
+
+        XCTAssertEqual(data.count, 36)
+        XCTAssertEqual(Array(data.prefix(8)), [0x17, 0x00, 0x00, 0x20, 0x00, 0x02, 0x00, 0x05])
+        XCTAssertEqual(Array(data[8..<16]), [0xc0, 0x2e, 0, 0, 0, 0, 0, 0], "-15 as a big-endian f64")
+        XCTAssertEqual(Array(data[16..<20]), [0x00, 0x0a, 0x00, 0x14])
+        XCTAssertEqual(Array(data[20..<28]), [0, 0, 0, 0, 0, 0, 0, 2], "changed")
+    }
+
+    func testSmartZoomAndLookUpAreOnlyAPlace() {
+        XCTAssertEqual(
+            ClientMessage.appleTrackpadGesture(.smartMagnify(x: 0x0a0b, y: 0x0c0d)).serialize(),
+            Data([0x17, 0x00, 0x00, 0x08, 0x00, 0x01, 0x00, 0x04, 0x0a, 0x0b, 0x0c, 0x0d]))
+        XCTAssertEqual(
+            ClientMessage.appleTrackpadGesture(.lookUp(x: 1, y: 2)).serialize(),
+            Data([0x17, 0x00, 0x00, 0x08, 0x00, 0x01, 0x00, 0x07, 0x00, 0x01, 0x00, 0x02]))
+    }
+}

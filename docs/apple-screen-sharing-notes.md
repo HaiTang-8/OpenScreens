@@ -113,6 +113,41 @@ codes.
 Caps Lock is a held key here: the Mac's Caps Lock is on for as long as key
 code 57 is reported down.
 
+## Trackpad gestures
+
+Type `0x17` carries a Mac's trackpad gestures too, each as its own subtype.
+The layouts are those of Apple's viewer, read with the server's parser, and
+were checked by sending them to a Mac and logging, in a window there, what
+its apps were handed.
+
+```
+17 00 00 20 00 02 00 03   pinch, version 2: size 32, subtype 3
+<magnification: f64>      how much larger since the last event, 0.01 is 1%
+<x: u16> <y: u16>
+<phase: u64>              1 began, 2 changed, 4 ended, 8 cancelled
+<mask: u64>               4, what the server itself uses
+```
+
+A turn is the same with subtype 5 and the degrees turned, anticlockwise
+positive, in place of the magnification. A two-finger double tap, smart
+zoom, is subtype 4, and a three-finger tap, Look Up, subtype 7; both are
+`00 08 00 01` and the subtype, then x and y, and nothing else.
+
+**A pinch or a turn needs a gesture series around it.** The server posts
+each message as it comes and keeps no state, and macOS 27.2 drops a pinch
+or a turn posted on its own: the server logged every one, and no app saw
+any. Opened with the gesture-begin message (subtype 1) and closed with the
+gesture-end one (subtype 2), whose `u32` says what kind of series it is,
+they arrive, phases and amounts as sent. The kind has to be 6, which is a
+scroll's; 0, 3, 5 and 8, the last three the kinds of a touch, a turn and
+a pinch, were all dropped. Smart zoom and Look Up need no series. Look Up arrives as the
+Mac's Look Up hot key pressed and let go where the message says.
+
+Subtype 6 is the old three-finger swipe between pages; a two-finger one is
+a scroll. Mission Control, App Exposé and switching spaces have no message:
+neither the server nor Apple's viewer can make the Dock's own swipe, so
+OpenScreens sends the keys for them.
+
 ## Keyboard input source
 
 ```
@@ -157,6 +192,28 @@ that wants the new contents asks with `0b 00 00 00 <id: u32>` and is sent
 them, compressed, with its id echoed. A viewer that asks on every state
 change fetches the whole pasteboard every two seconds and, if it shares the
 clipboard, writes it over the local one each time.
+
+## One of several displays
+
+In Standard and Full Quality a Mac with more than one display describes
+them in a rectangle of encoding 1105 (DisplayInfo2) or -300
+(ServerDisplayInfo): for each, the identifier macOS gives it, its
+`CGDirectDisplayID`, and where it is. The main display, the one with the
+menu bar, comes first, as `CGGetActiveDisplayList` lists them, wherever
+it is, and the positions are moved so that the top-left corner of all of
+them together is (0, 0). A Mac mini with a 1920 × 1080 display placed to
+the left of its 3440 × 1440 one listed the 3440 × 1440 display first, at
+(1920, 0), and the other at (0, 0).
+
+A viewer picks one with
+
+    0d 00 00 00 <display id: u32>
+
+From then on the framebuffer is that display alone, at its size, and the
+pointer positions the viewer sends are within it: on that Mac mini, with
+the 1920 × 1080 display picked, (960, 540) put the pointer at (-960, 540)
+in macOS's own coordinates, the middle of that display, and (1900, 1060)
+at (-20, 1060).
 
 ## Virtual displays
 
@@ -207,6 +264,74 @@ to the right of the first and reports where both are in the display
 information that follows, then offers a second video stream for it.
 
 The name is what the Mac shows for the display in its Displays settings.
+
+## When someone else is at the console
+
+A viewer that signs in as an account other than the one at the console can
+be asked which session it wants, if it asks to be: bit `0x40` of its
+one-byte ClientInit. With `0xc1` the Mac asked; with `0x81` it logged `do
+NOT send session select info to viewer` and shared the console straight
+away. ServerInit says when the question is coming, with bit `0x04` of its
+flags: a Mac with another user at the console sent `0x56` to a viewer that
+set `0x40`, and `0x52` to one that didn't, as did a Mac nobody else was
+using. Straight after ServerInit, before anything else, the server sends:
+
+```
+<size: u16>               74, the size of what follows
+00 01                     version
+<actions: u32>            bit 0: ask the user at the console; bit 1: share the console;
+                          bit 2: a separate session for the viewer
+00 00 00 00
+<user>                    64 bytes, UTF-8, zero padded: who is at the console
+```
+
+and waits for the answer, for minutes if need be, so a viewer can put the
+question to its user:
+
+```
+00 48                     size, 72
+00 01                     version
+00 00 00 00
+<action: u8>
+00
+<viewer>                  64 bytes, UTF-8, zero padded: the viewer's name
+```
+
+The server replies with `<size: u16>`, a version and a status byte, zero for
+success, padded to the size.
+
+Action 0 has the Mac ask whoever is at it, in a window titled Share Screen
+Request: "A guest user connecting from address `<viewer>` is requesting
+permission to share your screen." The viewer's name is all that window says
+about who is asking. The server logs `maxtime 45`, but it waits as long as
+the viewer does: more than 80 seconds, unanswered, on macOS 27. When the
+viewer goes, the window goes with it. The window ignores clicks that come
+through screen sharing, even from a second viewer signed in as the person at
+the console, so the reply to a refusal was not seen. OpenScreens takes any
+status but zero, after asking, as a no. A viewer that reads past the question instead
+takes it for a framebuffer update: the user's name lands where a rectangle's
+encoding goes ("Agen" for `Agent`) and the next byte is taken for a message
+type.
+
+Action 2 in this form, 74 bytes in all, logs in the account the viewer
+signed in as, on a virtual display beside the console's session, which
+keeps the console. If that account is already logged in that way, the
+viewer joins its session. The server's own log, `log stream --process
+screensharingd`, narrates the exchange: `cmdPtr->cmd 2`, then `connect
+virtual display`.
+
+Logging out of that session ends the connection with nothing sent first.
+The server logs `SESSION LOGOUT` and `DisconnectViewersSilently`, and the
+viewer reads the end of the stream, not a reset. A viewer that then
+reconnects by itself and answers 2 again logs the account straight back in,
+in a new session.
+
+Apple's viewer sends a longer form of the answer: version 2, size 200 and
+202 bytes in all, with a user name and a password of 64 bytes each,
+encrypted with the session's key, 74 and 138 bytes from its start. That is
+what `screensharingd` reads from it; the form itself was not seen on the
+wire. The server logs the user in without them, so it was not needed and
+was not tried.
 
 ## What this means for a viewer
 

@@ -181,6 +181,39 @@ struct ConnectionTargetTests {
         #expect(try name("name=First&name=Second") == "First")
     }
 
+    @Test func remoteDesktopAddressesAreKnownByTheirSchemeOrPort() throws {
+        let typed = try #require(ConnectionTarget(text: "rdp://admin@office-pc"))
+        #expect(typed.remoteProtocol == .rdp)
+        #expect(typed.port == 3389)
+        #expect(typed.kind == .windows)
+        #expect(typed.username == "admin")
+
+        let withPort = try #require(ConnectionTarget(text: "192.168.1.30:3389"))
+        #expect(withPort.remoteProtocol == .rdp)
+        #expect(withPort.port == 3389)
+
+        // A display number stays VNC's; so does an address with no port.
+        #expect(ConnectionTarget(text: "office-pc:1")?.remoteProtocol == .vnc)
+        #expect(ConnectionTarget(text: "office-pc")?.remoteProtocol == .vnc)
+        #expect(ConnectionTarget(text: "rdp://office-pc:3390")?.port == 3390)
+        #expect(ConnectionTarget(text: "openscreens://office-pc?protocol=rdp")?.remoteProtocol == .rdp)
+    }
+
+    @Test func anAddressNamesItsProtocolByASchemeOrAPort() {
+        #expect(ConnectionTarget.namesProtocol("rdp://pc"))
+        #expect(ConnectionTarget.namesProtocol("pc:5900"))
+        #expect(ConnectionTarget.namesProtocol("user@pc:3389"))
+        #expect(!ConnectionTarget.namesProtocol("pc"))
+        #expect(!ConnectionTarget.namesProtocol("user@pc"))
+    }
+
+    @Test func aRemoteDesktopComputerSharesAnRDPLink() throws {
+        let computer = Computer(name: "PC", host: "office-pc", port: 3389, kind: .windows, remoteProtocol: .rdp)
+        #expect(ConnectionTarget.url(for: computer)?.absoluteString == "rdp://office-pc")
+        let other = Computer(name: "PC", host: "office-pc", port: 3390, kind: .windows, remoteProtocol: .rdp)
+        #expect(ConnectionTarget.url(for: other)?.absoluteString == "rdp://office-pc:3390")
+    }
+
     @Test func onlyRegisteredSchemesAreLinks() throws {
         #expect(ConnectionTarget.urlSchemes == ["vnc", "openscreens", "openscreens-ssh"])
         for scheme in ConnectionTarget.urlSchemes {
@@ -284,6 +317,29 @@ struct ConnectionTargetTests {
             #expect(!url.absoluteString.contains("keychain"))
             #expect(!url.absoluteString.contains("hunter2-ssh"))
             #expect(ConnectionTarget(url: url)?.password == nil)
+        }
+    }
+
+    /// The link's user name is escaped by the app itself. Left to the
+    /// system, a colon in it was escaped on macOS 27 and not on macOS 26,
+    /// where the link then read back as a user name and a password.
+    @Test func aUserNameIsEscapedWhateverTheSystemWouldDo() throws {
+        #expect(ConnectionTarget.escapedUserName("admin") == "admin")
+        #expect(ConnectionTarget.escapedUserName("admin:hunter2@corp") == "admin%3Ahunter2%40corp")
+        #expect(ConnectionTarget.escapedUserName("first.last-name_2~") == "first.last-name_2~")
+        #expect(ConnectionTarget.escapedUserName("a b/c?d#e%f") == "a%20b%2Fc%3Fd%23e%25f")
+        #expect(ConnectionTarget.escapedUserName("ünal") == "%C3%BCnal")
+
+        // And it reads back as the name it was, with nothing taken for a
+        // password, a port or a path.
+        for name in ["admin:hunter2@corp", "a b/c?d#e%f", "ünal", "DOMAIN\\user", "user@example.com"] {
+            let computer = Computer(name: "Studio", host: "studio.local", username: name)
+            let url = try #require(ConnectionTarget.url(for: computer))
+            #expect(!url.absoluteString.dropFirst("vnc://".count).contains(":"), "\(url)")
+            let target = try #require(ConnectionTarget(url: url))
+            #expect(target.username == name)
+            #expect(target.password == nil)
+            #expect(target.host == "studio.local")
         }
     }
 

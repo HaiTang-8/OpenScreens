@@ -15,6 +15,7 @@ public struct LibraryView: View {
     @State private var selection = Set<Computer.ID>()
     @State private var editor: ComputerEditor.Request?
     @State private var showsQuickConnect = false
+    @State private var pendingExternalTarget: ConnectionTarget?
     @State private var pendingDeletion: Set<Computer.ID> = []
     @State private var showsDeleteConfirmation = false
     #if os(iOS)
@@ -42,6 +43,7 @@ public struct LibraryView: View {
         } detail: {
             content
                 .updateBanner()
+                .supportCard()
                 .navigationTitle(activeFilter.title(in: model.library))
                 .toolbar { toolbar }
         }
@@ -71,15 +73,49 @@ public struct LibraryView: View {
             Text("Saved passwords for the deleted computers are removed from the keychain too.")
         }
         .environment(\.libraryActions, actions)
+        .alert(
+            "Connect to \(pendingExternalTarget?.host ?? "")?",
+            isPresented: Binding(
+                get: { pendingExternalTarget != nil },
+                set: { if !$0 { pendingExternalTarget = nil } }),
+            presenting: pendingExternalTarget
+        ) { target in
+            Button("Connect") {
+                pendingExternalTarget = nil
+                connect(to: target)
+            }
+            Button("Cancel", role: .cancel) {
+                pendingExternalTarget = nil
+            }
+        } message: { target in
+            if model.library.existingComputer(host: target.host, port: target.port) != nil {
+                Text("A link asked to connect to \(target.host):\(target.port), which is in your library. The settings and password saved for it are used.")
+            } else {
+                Text("A link asked to connect to \(target.host):\(target.port). Connect only to a computer you trust.")
+            }
+        }
         .onOpenURL { url in
             if let link = AppLink(url: url) {
                 open(link)
             }
         }
         .onChange(of: model.pendingLink, initial: true) { _, link in
-            guard let link else { return }
+            guard let link, !model.isLocked else { return }
             model.pendingLink = nil
             open(link)
+        }
+        .onChange(of: model.isLocked) { _, locked in
+            guard !locked, let link = model.pendingLink else { return }
+            model.pendingLink = nil
+            open(link)
+        }
+        .onChange(of: model.lock.isAuthenticating) { _, authenticating in
+            // A link waits for the lock to open. When the attempt ends with
+            // the lock still shut, the link goes, rather than being followed
+            // the next time the app is unlocked for something else.
+            if !authenticating, model.isLocked {
+                model.pendingLink = nil
+            }
         }
         #if DEBUG
         .task {
@@ -93,10 +129,15 @@ public struct LibraryView: View {
                let computer = model.library.computers.first {
                 editor = .edit(computer)
             }
-            #if os(macOS)
             if ProcessInfo.processInfo.environment["OPENSCREENS_SETTINGS"] != nil {
+                #if os(macOS)
                 openSettings()
+                #else
+                showsSettings = true
+                #endif
             }
+            #if os(macOS)
+            DebugAutomation.writeMenusIfRequested()
             #endif
         }
         #endif
@@ -151,7 +192,7 @@ public struct LibraryView: View {
         }
     }
 
-    private var emptyDescription: String {
+    private var emptyDescription: LocalizedStringKey {
         switch activeFilter {
         case .favorites: "Mark a computer as a favorite to keep it here."
         case .recents: "Computers you connect to will appear here."
@@ -350,9 +391,9 @@ public struct LibraryView: View {
         if pendingDeletion.count == 1,
            let id = pendingDeletion.first,
            let computer = model.library.computer(id) {
-            return "Delete “\(computer.displayName)”?"
+            return String(localized: "Delete “\(computer.displayName)”?")
         }
-        return "Delete \(pendingDeletion.count) Computers?"
+        return String(localized: "Delete \(pendingDeletion.count) Computers?")
     }
 
     private func connect(
@@ -375,13 +416,18 @@ public struct LibraryView: View {
     }
 
     private func open(_ link: AppLink) {
+        if model.isLocked {
+            model.pendingLink = link
+            Task { await model.lock.unlock() }
+            return
+        }
         switch link {
         case .computer(let id):
             if let computer = model.library.computer(id) {
                 connect(to: computer)
             }
         case .target(let target):
-            connect(to: target)
+            pendingExternalTarget = target
         }
     }
 
@@ -491,7 +537,7 @@ private struct EmptyLibraryView: View {
         .glassProminentButtonStyle()
     }
 
-    private func tip(_ symbol: String, _ text: String) -> some View {
+    private func tip(_ symbol: String, _ text: LocalizedStringKey) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             Image(systemName: symbol)
                 .foregroundStyle(.tint)

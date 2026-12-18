@@ -31,8 +31,13 @@
 # opens again is closed as soon as it appears, since it comes to the front.
 #
 # The copies are signed with the Developer ID certificate for the team in
-# Config/Signing.xcconfig, which has to be in the keychain. Sparkle's tools
-# come with the package: build it once first.
+# Config/Signing.xcconfig. It is looked for in the keychain, and does not
+# have to be installed: DEVELOPER_ID_P12 names it as a file, as it does for
+# scripts/release-mac.sh, with its passphrase in the file beside it that
+# ends in .password or in the one DEVELOPER_ID_P12_PASSWORD_FILE names. It
+# then goes into a keychain of the trial's own, which is searched while the
+# trial runs and gone when it is over. Sparkle's tools come with the
+# package: build it once first.
 set -u
 
 HOW=-j
@@ -50,10 +55,58 @@ TOOLS="$REPO/Packages/OpenScreensKit/.build/artifacts/sparkle/Sparkle/bin"
     echo "Sparkle's tools are not there yet. Run: swift build --package-path Packages/OpenScreensKit" >&2
     exit 2
 }
+# A certificate named as a file is lent a keychain for the run.
+KEYS=""
+KEYCHAIN=""
+SEARCH_LIST=""
+# Puts the keychains that were searched back, and drops the trial's own.
+return_keychains() {
+    [ -n "$KEYCHAIN" ] || return 0
+    old_ifs=$IFS
+    IFS='
+'
+    # shellcheck disable=SC2086 # one keychain per line
+    security list-keychains -d user -s $SEARCH_LIST
+    IFS=$old_ifs
+    security delete-keychain "$KEYCHAIN" 2>/dev/null
+    rm -rf "${KEYS:?}"
+    KEYCHAIN=""
+}
+if [ -n "${DEVELOPER_ID_P12:-}" ]; then
+    P12_PASSWORD_FILE=${DEVELOPER_ID_P12_PASSWORD_FILE:-$DEVELOPER_ID_P12.password}
+    [ -r "$DEVELOPER_ID_P12" ] && [ -r "$P12_PASSWORD_FILE" ] || {
+        echo "DEVELOPER_ID_P12 needs the file and its passphrase in $P12_PASSWORD_FILE." >&2
+        exit 2
+    }
+    KEYS=$(mktemp -d)
+    KEYCHAIN="$KEYS/trial.keychain-db"
+    KEYCHAIN_PASSWORD=$(openssl rand -hex 16)
+    SEARCH_LIST=$(security list-keychains -d user | sed -e 's/^ *"//' -e 's/"$//')
+    trap return_keychains EXIT
+    security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+    security set-keychain-settings -lut 21600 "$KEYCHAIN"
+    security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+    security import "$DEVELOPER_ID_P12" -k "$KEYCHAIN" -f pkcs12 \
+        -P "$(cat "$P12_PASSWORD_FILE")" -T /usr/bin/codesign > /dev/null \
+        || { echo "The certificate in $DEVELOPER_ID_P12 could not be read." >&2; exit 2; }
+    # codesign may then use the key without asking anyone.
+    security set-key-partition-list -S apple-tool:,apple:,codesign: -s \
+        -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" > /dev/null
+    old_ifs=$IFS
+    IFS='
+'
+    # shellcheck disable=SC2086 # one keychain per line
+    security list-keychains -d user -s "$KEYCHAIN" $SEARCH_LIST
+    IFS=$old_ifs
+fi
+
 TEAM=$(sed -n 's/^DEVELOPMENT_TEAM *= *//p' "$REPO/Config/Signing.xcconfig" | head -1)
 IDENTITY=$(security find-identity -v -p codesigning \
     | awk -v team="($TEAM)" '/Developer ID Application/ && index($0, team) { print $2; exit }')
-[ -n "$IDENTITY" ] || { echo "No Developer ID Application certificate for the team is in the keychain." >&2; exit 2; }
+[ -n "$IDENTITY" ] || {
+    echo "No Developer ID Application certificate for the team is in the keychain. DEVELOPER_ID_P12 can name one as a file." >&2
+    exit 2
+}
 
 TRIAL=com.burakgon.openscreens.trial
 ISOLATED=com.burakgon.openscreens.isolated
@@ -90,6 +143,7 @@ tidy() {
     /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister \
         -u "$APP" "$WORK/older/OpenScreens.app" "$WORK/newer/OpenScreens.app" >/dev/null 2>&1
     rm -rf "${WORK:?}"
+    return_keychains
 }
 trap tidy EXIT
 defaults write "$ISOLATED" showsNearbyComputers -bool false

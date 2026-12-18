@@ -242,12 +242,16 @@ struct AppleMediaRTPReorderBuffer {
 
     init(
         startupHoldNanos: UInt64 = 8_000_000,
-        // This wait is entered only after a sequence hole, so it does not add
-        // latency to normal playback. One hundred milliseconds was too short:
-        // a lone delayed/retransmitted fragment was declared lost and poisoned
-        // the long HEVC reference chain. Keep requesting it for a bounded 300
-        // ms before releasing newer packets.
-        maximumGapWaitNanos: UInt64 = 300_000_000,
+        // This wait is entered only after a sequence hole, and holds every
+        // packet behind the hole. A Mac never sends a lost packet again,
+        // whatever is asked of it, so the wait is for a packet that came out
+        // of order and nothing else. It was 300 ms: every packet lost on
+        // Wi-Fi stopped the picture for that long and then let a dozen
+        // pictures through at once, and a loss of one packet in five hundred
+        // made a moving picture look like a slide show. A picture that is
+        // lost is stood in for (see HEVCReferenceTracker), so a hole given up
+        // on early costs a picture and no more.
+        maximumGapWaitNanos: UInt64 = 20_000_000,
         nackRetryNanos: UInt64 = 25_000_000,
         discontinuitySilenceNanos: UInt64 = 1_000_000_000,
         // Leave generous headroom above the native 40 Mbps receive ceiling.

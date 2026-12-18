@@ -61,6 +61,19 @@ press keys, write a report of the session — which is how most protocol work
 here was checked against real computers. `DebugAutomation.swift` lists the
 variables.
 
+## Translations
+
+The apps are in English and Simplified Chinese, and follow the system's
+language. Every string they show is in `Apps/Shared/Localizable.xcstrings`,
+the package's too, because the package looks its strings up in the app.
+After changing what the apps say, bring the catalog up to date: build both
+apps with `SWIFT_EMIT_LOC_STRINGS=YES`, then give `xcrun xcstringstool sync`
+that catalog, `AppShortcuts.xcstrings` beside it and the `.stringsdata`
+files both builds left for the app targets, `OpenScreensUI` and
+`OpenScreensCore`, all in one go: a string only one platform has would
+otherwise be marked stale. `TranslationTests` then fails until each new
+string has its Chinese.
+
 ## Making a release
 
 For whoever holds the keys. A release is a version in `Config/Base.xcconfig`,
@@ -75,6 +88,9 @@ scripts/release-ios.sh                          # the build for TestFlight
 ```
 
 Each script says at its top which keys it wants and where they come from.
+The Developer ID certificate does not have to be installed on the Mac that
+makes the release: `DEVELOPER_ID_P12` names it as a file, for the release
+and for the trial alike.
 The Mac release is three files, and installed copies of the app find the
 third, `appcast.xml`, on the newest release: a release published without it
 is one they never hear of.
@@ -100,8 +116,24 @@ read-me.
 - **The engine stays upstreamable.** Changes under `Vendor/rootshell-vnc` are
   separate commits prefixed `engine:`, each standing on its own, so they can
   be offered upstream and re-applied when the engine is updated.
-- **No code from projects whose licence is not compatible with MIT.** Notes
-  about a protocol are fine to learn from; copied GPL or AGPL code is not.
+- **Code from elsewhere only under a permissive licence,** such as MIT, BSD
+  or Apache 2.0. Notes about a protocol are fine to learn from; code copied
+  from a GPL or AGPL project is not, though OpenScreens is under the GPL
+  itself: with it in, OpenScreens could not be published on the App Store.
+
+## Licence
+
+OpenScreens is under the GNU General Public License, version 3 or (at your
+option) any later version, and so is what you contribute to it. By sending
+a contribution you also allow Burak Goncu, who publishes OpenScreens, to:
+
+- publish it as part of OpenScreens through app stores, such as Apple's App
+  Store and TestFlight, whose terms the GPL does not allow on its own; and
+- offer a change to `Vendor/rootshell-vnc` to rootshellVNC under its MIT
+  License, which is what keeps the engine upstreamable.
+
+What was contributed before OpenScreens moved to the GPL stays under the
+MIT License it was contributed under; [NOTICE.md](NOTICE.md) says which.
 
 ## Style
 

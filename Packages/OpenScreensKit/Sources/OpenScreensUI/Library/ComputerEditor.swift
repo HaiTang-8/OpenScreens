@@ -52,7 +52,7 @@ struct ComputerEditor: View {
             Form {
                 computerSection
                 signInSection
-                ConnectionSettingsForm(settings: $draft.settings, kind: draft.kind)
+                ConnectionSettingsForm(settings: $draft.settings, kind: draft.kind, remoteProtocol: draft.remoteProtocol)
                 tunnelSection
                 organizeSection
             }
@@ -87,7 +87,7 @@ struct ComputerEditor: View {
                 .textInputAutocapitalization(.never)
                 .keyboardType(.URL)
                 #endif
-            TextField("Port", text: $portText, prompt: Text("5900"))
+            TextField("Port", text: $portText, prompt: Text(verbatim: String(draft.remoteProtocol.defaultPort)))
                 #if os(iOS)
                 .keyboardType(.numberPad)
                 #endif
@@ -103,6 +103,26 @@ struct ComputerEditor: View {
                     draft.settings = new.isApple
                         ? model.settings.defaultConnection
                         : ConnectionSettings.defaults(for: new)
+                }
+                // A Mac shares its screen one way. A new computer starts with
+                // what its kind usually offers: Remote Desktop on Windows.
+                if new.isApple {
+                    draft.remoteProtocol = .vnc
+                } else if isNew {
+                    draft.remoteProtocol = .suggested(for: new)
+                }
+            }
+            if !draft.kind.isApple {
+                Picker("Connect With", selection: $draft.remoteProtocol) {
+                    ForEach(ScreenSharingProtocol.allCases) { remoteProtocol in
+                        Text(remoteProtocol.title).tag(remoteProtocol)
+                    }
+                }
+                .onChange(of: draft.remoteProtocol) { old, new in
+                    // The port follows unless it was set to something else.
+                    if parsedPort == old.defaultPort {
+                        portText = String(new.defaultPort)
+                    }
                 }
             }
         } header: {
@@ -122,7 +142,9 @@ struct ComputerEditor: View {
                 text: Binding(
                     get: { draft.username ?? "" },
                     set: { draft.username = $0.isEmpty ? nil : $0 }),
-                prompt: Text(draft.kind.isApple ? "macOS account name" : "Optional"))
+                prompt: Text(draft.kind.isApple
+                    ? "macOS account name"
+                    : draft.remoteProtocol == .rdp ? "Windows account name or email" : "Optional"))
                 .textContentType(.username)
                 .autocorrectionDisabled()
                 #if os(iOS)
@@ -241,7 +263,7 @@ struct ComputerEditor: View {
         }
     }
 
-    private func storedPasswordPrompt(kind: CredentialStore.Kind) -> String {
+    private func storedPasswordPrompt(kind: CredentialStore.Kind) -> LocalizedStringKey {
         !isNew && model.credentials.hasPassword(for: draft.id, kind: kind) ? "Saved" : "Optional"
     }
 
@@ -252,10 +274,7 @@ struct ComputerEditor: View {
         draft.host = draft.host.trimmingCharacters(in: .whitespaces)
         draft.name = draft.name.trimmingCharacters(in: .whitespaces)
         draft.port = port
-        draft.tags = tagsText
-            .split(separator: ",")
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
+        draft.tags = Computer.tags(from: tagsText)
 
         let saved: Computer
         if isNew {

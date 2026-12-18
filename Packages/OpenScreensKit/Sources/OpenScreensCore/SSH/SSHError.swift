@@ -52,28 +52,30 @@ extension SSHError: LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .connectionFailed(let reason):
-            "Could not connect over SSH: \(reason)"
+            String(localized: "Could not connect over SSH: \(reason)")
         case .timeout:
-            "The SSH server did not respond in time."
+            String(localized: "The SSH server did not respond in time.")
         case .hostKeyRejected(let fingerprint):
-            "The SSH server's identity was not accepted (\(fingerprint))."
+            String(localized: "The SSH server's identity was not accepted (\(fingerprint)).")
         case .knownHostsUnreadable(let reason):
-            "The SSH server's identity could not be checked. \(reason)"
+            String(localized: "The SSH server's identity could not be checked. \(reason)")
         case .authenticationFailed(.credentialsRejected):
-            "The SSH server rejected the password or key."
+            String(localized: "The SSH server rejected the password or key.")
         case .authenticationFailed(.noMoreMethods(let serverAccepts)):
             if serverAccepts.isEmpty {
-                "The SSH server does not accept this sign-in method."
+                String(localized: "The SSH server does not accept this sign-in method.")
             } else {
-                "The SSH server does not accept this sign-in method. "
-                    + "It accepts: \(serverAccepts.joined(separator: ", "))."
+                String(localized: """
+                    The SSH server does not accept this sign-in method. \
+                    It accepts: \(serverAccepts.joined(separator: ", ")).
+                    """)
             }
         case .channelOpenRefused(let reason):
-            "The SSH server could not open the connection: \(reason)"
+            String(localized: "The SSH server could not open the connection: \(reason)")
         case .subsystemUnavailable(let name):
-            "The SSH server does not provide \(name)."
+            String(localized: "The SSH server does not provide \(name).")
         case .closed:
-            "The SSH connection is closed."
+            String(localized: "The SSH connection is closed.")
         }
     }
 }
@@ -81,6 +83,19 @@ extension SSHError: LocalizedError {
 // MARK: - Translating lower-level errors
 
 extension SSHError {
+    /// Why a connection failed when the server answered at its address and
+    /// nothing took the connection at the port.
+    ///
+    /// The words are in the user's language, so whoever needs to know that
+    /// a failure was this one compares its reason with them, and does not
+    /// look for a word in it.
+    public static func refusal(port: Int) -> String {
+        String(localized: """
+            The server refused the connection on port \(String(port)). \
+            Check that SSH (Remote Login) is turned on.
+            """)
+    }
+
     /// Describes an arbitrary error for an error message or a log line.
     static func describe(_ error: any Error) -> String {
         switch error {
@@ -124,7 +139,7 @@ extension SSHError {
         case .posix(let code):
             "\(String(cString: strerror(code.rawValue))) (errno \(code.rawValue))"
         case .dns:
-            "The server's name could not be found (DNS error \(error.debugDescription))"
+            String(localized: "The server's name could not be found (DNS error \(error.debugDescription))")
         default:
             error.debugDescription
         }
@@ -147,9 +162,10 @@ extension SSHError {
         case let error as NIOSSHError where error.type == .keyExchangeNegotiationFailure:
             // swift-nio-ssh speaks a deliberately small, modern set: Curve25519
             // and NIST ECDH, Ed25519 and ECDSA host keys, AES-GCM.
-            return SSHError.connectionFailed(
-                "The server and OpenScreens have no SSH algorithms in common. "
-                    + "The server may only offer RSA host keys or legacy ciphers.")
+            return SSHError.connectionFailed(String(localized: """
+                The server and OpenScreens have no SSH algorithms in common. \
+                The server may only offer RSA host keys or legacy ciphers.
+                """))
         default:
             return isClosure(error) ? SSHError.closed : SSHError.connectionFailed(describe(error))
         }
@@ -201,17 +217,17 @@ extension SSHError {
         let meaning: String
         switch code {
         case 1:
-            meaning = "Not permitted by the server's configuration"
+            meaning = String(localized: "Not permitted by the server's configuration")
         case 2:
             // The server tried and failed; its text is the reason it got,
             // such as "Connection refused".
-            return text.isEmpty ? "The server could not reach the destination" : text
+            return text.isEmpty ? String(localized: "The server could not reach the destination") : text
         case 3:
-            meaning = "Not supported by the server"
+            meaning = String(localized: "Not supported by the server")
         case 4:
-            meaning = "The server is out of resources"
+            meaning = String(localized: "The server is out of resources")
         default:
-            meaning = "Reason code \(code)"
+            meaning = String(localized: "Reason code \(String(code))")
         }
         return text.isEmpty ? meaning : "\(meaning) (\(text))"
     }

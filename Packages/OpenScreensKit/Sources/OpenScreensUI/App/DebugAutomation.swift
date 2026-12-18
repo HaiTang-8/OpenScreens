@@ -14,15 +14,30 @@ import SwiftUI
 ///     OPENSCREENS_RESOLUTION=matchWindow|remote
 ///     OPENSCREENS_MORE_SPACE=1                        a desktop at least 1024 points wide
 ///     OPENSCREENS_DISPLAYS=single|allCombined|twoVirtual
+///     OPENSCREENS_DISPLAY_ID=1                        the Mac's display One Display shows
+///     OPENSCREENS_HOT_KEYS=1                          send ⌘Tab, ⌘Space and the like too
+///     OPENSCREENS_LOG_KEYS=1                          print the keys the canvas sends (macOS)
+///     OPENSCREENS_ALWAYS_TOOLBAR=1                    keep the toolbar in full screen (macOS)
 ///     OPENSCREENS_KEYBOARD=automatic|keystrokes|unicode
 ///     OPENSCREENS_OBSERVE=1                           watch without sending input
+///     OPENSCREENS_REMOTE_AUDIO=0|1                    play the Mac's sound here
+///     OPENSCREENS_WINDOWS_SCALE=150                   the scale Windows draws at, in percent
+///     OPENSCREENS_WINDOWS_FULL_RESOLUTION=1           every pixel of the screen for Windows
+///     OPENSCREENS_WINDOWS_LOOK="wallpaper=0,…"        Windows' look: wallpaper, dragging,
+///                                                     animations, styles, smoothing (1 or 0)
 ///     OPENSCREENS_SHARED_CLIPBOARD=1                  share the clipboard (off unless asked for)
 ///     OPENSCREENS_LOCK_ON_DISCONNECT=1                lock the remote Mac on leaving
 ///     OPENSCREENS_TOUCH=trackpad|touch                how touches drive the pointer
 ///     OPENSCREENS_DECK=1                              start with the trackpad deck out
+///     OPENSCREENS_PICTURE_IN_PICTURE=onDemand|automatic|off   how a session goes into Picture in Picture
 ///     OPENSCREENS_STATISTICS=1                        show the statistics overlay
 ///     OPENSCREENS_SECTION=favorites|recents|nearby|tailscale   open the library there
 ///     OPENSCREENS_TRUST_HOST_KEY=1                    accept the SSH server's key when asked
+///     OPENSCREENS_SESSION_CHOICE=own|console|none     answer a Mac someone else is using (console unless set)
+///     OPENSCREENS_CONNECT_WAIT=40                     seconds to wait for the connection to settle
+///     OPENSCREENS_WAKE_AFTER=5                        click the middle of the screen this long after connecting
+///     OPENSCREENS_LOGIN_WINDOW=login|decline          answer the offer to log in at a Mac's login window
+///     OPENSCREENS_LOGIN_WINDOW_WAIT=15                seconds to wait for that offer
 ///     OPENSCREENS_SSH_PASSWORD=secret                 answer the SSH sign-in when asked
 ///     OPENSCREENS_KEYS="t=text|tap=cmd+c|…"           run a key script (see below)
 ///     OPENSCREENS_TYPE="text"                         type this once connected
@@ -32,6 +47,13 @@ import SwiftUI
 ///     OPENSCREENS_REPORT_AFTER=6                      seconds to wait after connecting
 ///     OPENSCREENS_EXIT=1                              quit after reporting
 ///     OPENSCREENS_ENGINE_LOG=info|debug|trace         print the engine's log
+///     OPENSCREENS_MENUS=/path/file                    write the Mac's menus there, a level to a tab
+///
+/// A few more are read where they are used: `OPENSCREENS_SAMPLE_DATA`,
+/// `OPENSCREENS_SETTINGS`, `OPENSCREENS_EDIT`, `OPENSCREENS_WHATS_NEW` and
+/// `OPENSCREENS_SUPPORT=ask|thanks|count`, which makes the question about a
+/// star due, shows its thanks, or counts the launch's sessions towards it
+/// as it would anyone's.
 ///
 /// None of this exists in release builds.
 enum DebugAutomation {
@@ -53,14 +75,58 @@ enum DebugAutomation {
         }
     }
 
+    #if os(macOS)
+    private static var didWriteMenus = false
+
+    /// Writes what the menu bar holds to the file `OPENSCREENS_MENUS`
+    /// names, so that a scripted launch can check a menu: a picture cannot
+    /// be taken of one from outside.
+    static func writeMenusIfRequested() {
+        guard !didWriteMenus, let path = ProcessInfo.processInfo.environment["OPENSCREENS_MENUS"] else { return }
+        didWriteMenus = true
+        Task {
+            // The menus are made after the first window is.
+            try? await Task.sleep(for: .seconds(2))
+            writeMenus(to: path)
+        }
+    }
+
+    /// The menu bar as it is now, a level to a tab, a ✓ before what is
+    /// chosen.
+    private static func writeMenus(to path: String) {
+        var lines: [String] = []
+        func walk(_ menu: NSMenu, depth: Int) {
+            // SwiftUI fills a menu in as it opens.
+            menu.delegate?.menuNeedsUpdate?(menu)
+            menu.update()
+            for item in menu.items {
+                let title = item.isSeparatorItem ? "---" : (item.state == .on ? "✓ " : "") + item.title
+                lines.append(String(repeating: "\t", count: depth) + title)
+                if let submenu = item.submenu {
+                    walk(submenu, depth: depth + 1)
+                }
+            }
+        }
+        if let menu = NSApp.mainMenu {
+            walk(menu, depth: 0)
+        }
+        try? lines.joined(separator: "\n").write(toFile: path, atomically: true, encoding: .utf8)
+    }
+    #endif
+
     static func runIfRequested(model: AppModel, present: @escaping (RemoteSession) -> Void) {
         let environment = ProcessInfo.processInfo.environment
         guard !didStart,
               let address = environment["OPENSCREENS_CONNECT"],
               var target = ConnectionTarget(text: address) else { return }
         didStart = true
+        // A line at a time, so that a script can follow along as it happens.
+        setvbuf(stdout, nil, _IOLBF, 0)
         if environment["OPENSCREENS_STATISTICS"] == "1" {
             model.settings.showsStatisticsOverlay = true
+        }
+        if let always = environment["OPENSCREENS_ALWAYS_TOOLBAR"] {
+            model.settings.alwaysShowsToolbarInFullScreen = always == "1"
         }
         if let level = environment["OPENSCREENS_ENGINE_LOG"] {
             // The engine logs privately to the system log, which cannot be
@@ -88,6 +154,13 @@ enum DebugAutomation {
             if let displays = environment["OPENSCREENS_DISPLAYS"].flatMap(DisplayLayout.init(rawValue:)) {
                 settings.displays = displays
             }
+            if let displayID = environment["OPENSCREENS_DISPLAY_ID"].flatMap(UInt32.init) {
+                settings.preferredDisplayID = displayID
+            }
+            if environment["OPENSCREENS_HOT_KEYS"] == "1" {
+                settings.captureSystemShortcuts = true
+                settings.captureSystemHotKeys = true
+            }
             if let keyboard = environment["OPENSCREENS_KEYBOARD"].flatMap(KeyboardInputMode.init(rawValue:)) {
                 settings.keyboardInput = keyboard
             }
@@ -97,11 +170,36 @@ enum DebugAutomation {
             if environment["OPENSCREENS_OBSERVE"] == "1" {
                 settings.observeOnly = true
             }
+            if let audio = environment["OPENSCREENS_REMOTE_AUDIO"] {
+                settings.remoteAudio = audio == "1"
+            }
+            if let scale = environment["OPENSCREENS_WINDOWS_SCALE"].flatMap(Int.init) {
+                settings.windowsScale = scale
+            }
+            if environment["OPENSCREENS_WINDOWS_FULL_RESOLUTION"] == "1" {
+                settings.windowsFullResolution = true
+            }
+            for part in (environment["OPENSCREENS_WINDOWS_LOOK"] ?? "").split(separator: ",") {
+                let pair = part.split(separator: "=")
+                guard pair.count == 2 else { continue }
+                let on = pair[1] != "0"
+                switch pair[0] {
+                case "wallpaper": settings.windowsLook.wallpaper = on
+                case "dragging": settings.windowsLook.windowContentsWhileDragging = on
+                case "animations": settings.windowsLook.animations = on
+                case "styles": settings.windowsLook.visualStyles = on
+                case "smoothing": settings.windowsLook.fontSmoothing = on
+                default: break
+                }
+            }
             if environment["OPENSCREENS_LOCK_ON_DISCONNECT"] == "1" {
                 settings.lockOnDisconnect = true
             }
             if let touch = environment["OPENSCREENS_TOUCH"].flatMap(TouchInputMode.init(rawValue:)) {
                 settings.touchInput = touch
+            }
+            if let mode = environment["OPENSCREENS_PICTURE_IN_PICTURE"].flatMap(PictureInPictureMode.init(rawValue:)) {
+                settings.pictureInPicture = mode
             }
         }
         present(session)
@@ -114,14 +212,25 @@ enum DebugAutomation {
         Task {
             // Wait for the connection to settle one way or the other,
             // answering what a person would be asked on the way.
-            let deadline = Date.now.addingTimeInterval(40)
+            let wait = Double(environment["OPENSCREENS_CONNECT_WAIT"] ?? "") ?? 40
+            let deadline = Date.now.addingTimeInterval(wait)
             var prompts: [String] = []
+            var progress: String?
             while Date.now < deadline {
                 switch session.phase {
                 case .connected, .failed, .ended: break
                 case .awaitingHostKey(let prompt):
                     prompts.append("hostKey \(prompt.keyType) changed=\(prompt.keyHasChanged)")
                     session.answerHostKey(trust: environment["OPENSCREENS_TRUST_HOST_KEY"] == "1")
+                    continue
+                case .awaitingSessionChoice(let prompt):
+                    let answer = environment["OPENSCREENS_SESSION_CHOICE"] ?? "console"
+                    prompts.append("sessionChoice console=\(prompt.consoleUserName ?? "-") answer=\(answer)")
+                    switch answer {
+                    case "own": session.answerSessionChoice(.ownSession)
+                    case "console": session.answerSessionChoice(.console)
+                    default: session.answerSessionChoice(nil)
+                    }
                     continue
                 case .awaitingCredentials(let prompt) where prompt.purpose == .secureTunnel:
                     prompts.append("tunnelSignIn user=\(prompt.username) message=\(prompt.message ?? "-")")
@@ -132,12 +241,48 @@ enum DebugAutomation {
                     // Nobody is here to sign in to screen sharing.
                     prompts.append("signIn user=\(prompt.username) message=\(prompt.message ?? "-")")
                 default:
+                    if session.progressDescription != progress {
+                        progress = session.progressDescription
+                        print("automation: progress \(progress ?? "-")")
+                    }
                     try? await Task.sleep(for: .milliseconds(200))
                     continue
                 }
                 break
             }
             print("automation: prompts \(prompts)")
+            if session.phase == .connected,
+               let after = environment["OPENSCREENS_WAKE_AFTER"].flatMap(Double.init) {
+                // To wake a screen saver or a sleeping display, which the
+                // pointer moving doesn't.
+                try? await Task.sleep(for: .seconds(after))
+                let middle = CGPoint(
+                    x: Double(session.engine.framebufferWidth) / 2,
+                    y: Double(session.engine.framebufferHeight) / 2)
+                if session.offersLoginWindowPassword {
+                    // Awake already, and a person would answer the offer.
+                    print("automation: not clicking; the login window offer is up")
+                } else {
+                    print("automation: clicking at \(middle) to wake the screen")
+                    session.click(.left, at: middle)
+                }
+            }
+            if session.phase == .connected, let answer = environment["OPENSCREENS_LOGIN_WINDOW"] {
+                let wait = Double(environment["OPENSCREENS_LOGIN_WINDOW_WAIT"] ?? "") ?? 15
+                let offerDeadline = Date.now.addingTimeInterval(wait)
+                while !session.offersLoginWindowPassword, Date.now < offerDeadline {
+                    try? await Task.sleep(for: .milliseconds(200))
+                }
+                let offered = session.offersLoginWindowPassword
+                print("automation: login window offer=\(offered) answer=\(answer)")
+                if offered {
+                    if answer == "login" {
+                        session.logInAtLoginWindow()
+                    } else {
+                        session.declineLoginWindowPassword()
+                    }
+                }
+            }
             if session.phase == .connected {
                 session.setStatisticsActive(true)
                 let wait = Double(environment["OPENSCREENS_TYPE_AFTER"] ?? "") ?? 1
@@ -291,6 +436,7 @@ enum DebugAutomation {
     /// Runs a key script: steps separated by `|`.
     ///
     ///     t=text            type text
+    ///     w=0.5             wait this many seconds
     ///     tap=cmd+shift+c   press and release a key with modifiers
     ///     s=cmd+c           send a shortcut the way the toolbar does
     ///     k=ff51,123,p      raw key event: keysym (hex), key code or `-`,
@@ -301,11 +447,21 @@ enum DebugAutomation {
     ///                       code and the flags that are down afterwards
     ///     c=640,400         click at this pixel of the picture
     ///     win=1100x640      resize the session's window (macOS), in points
+    ///     fs=1              take the session's window in or out of full screen (macOS)
+    ///     where=1           print where the picture is on this Mac's screen (macOS)
+    ///     m=640,400         move the pointer to this pixel of the picture
+    ///     menus=1           write the menu bar to OPENSCREENS_MENUS again (macOS)
+    ///     display=2         show this display of the Mac's, as its menu does
     ///     drop=/path@640,400  drop a file on the picture at that pixel
     ///     drag=300,300>900,200  press at the first pixel, drag to the second, let go
     ///     send=/path>~/Downloads  copy a file straight into a folder on the Mac
     ///     clip=text         put text on the remote clipboard
+    ///     pinch=1.5@640,400 pinch to zoom there, as a Mac's trackpad does
+    ///     turn=30@640,400   turn two fingers 30 degrees anticlockwise there
+    ///     smartzoom=640,400 double-tap with two fingers there
+    ///     lookup=640,400    tap with three fingers there
     ///     curtain=on|off    hide or show the remote Mac's own screen
+    ///     pw=1              Type Password, as its menu item does
     ///     lock=1            end the session, as closing its window does
     ///     w=250             wait, in milliseconds
     private static func runKeyScript(_ script: String, on session: RemoteSession) async {
@@ -316,6 +472,10 @@ enum DebugAutomation {
             switch verb {
             case "t":
                 session.type(argument)
+            case "w":
+                if let seconds = Double(argument) {
+                    try? await Task.sleep(for: .seconds(seconds))
+                }
             case "tap":
                 if let (modifiers, key) = parseCombination(argument) {
                     session.tap(key, modifiers: modifiers)
@@ -348,7 +508,34 @@ enum DebugAutomation {
                 frame.origin.y += frame.height - parts[1]
                 frame.size = CGSize(width: parts[0], height: parts[1])
                 window.setFrame(frame, display: true)
+            case "fs":
+                guard let window = NSApp.windows.lazy.compactMap({ findCanvas(in: $0.contentView)?.window }).first
+                else { continue }
+                window.toggleFullScreen(nil)
+                try? await Task.sleep(for: .seconds(2))
+            case "menus":
+                // Again, to see them as a session has them.
+                if let path = ProcessInfo.processInfo.environment["OPENSCREENS_MENUS"] {
+                    writeMenus(to: path)
+                }
+            case "where":
+                guard let canvas = NSApp.windows.lazy.compactMap({ findCanvas(in: $0.contentView) }).first,
+                      let window = canvas.window, let screen = window.screen else { continue }
+                // In the screen's pixels from its top left, as a picture of
+                // it has them, for a session to this Mac to point at.
+                let frame = window.convertToScreen(canvas.convert(canvas.bounds, to: nil))
+                let scale = screen.backingScaleFactor
+                let top = (screen.frame.maxY - frame.maxY) * scale
+                let left = (frame.minX - screen.frame.minX) * scale
+                print("automation: canvas at \(Int(left)),\(Int(top)) size \(Int(frame.width * scale))x\(Int(frame.height * scale)) center \(Int(left + frame.width * scale / 2)),\(Int(top + frame.height * scale / 2)) screen \(Int(screen.frame.width * scale))x\(Int(screen.frame.height * scale)) key=\(window.isKeyWindow) active=\(NSApp.isActive) fullScreen=\(window.styleMask.contains(.fullScreen))")
             #endif
+            case "m":
+                let parts = argument.split(separator: ",").compactMap { Double($0) }
+                guard parts.count == 2 else { continue }
+                session.pointer(buttons: [], at: CGPoint(x: parts[0], y: parts[1]))
+            case "display":
+                session.update { $0.preferredDisplayID = UInt32(argument) }
+                print("automation: showing display \(argument)")
             case "c":
                 let parts = argument.split(separator: ",").compactMap { Double($0) }
                 guard parts.count == 2 else { continue }
@@ -361,6 +548,57 @@ enum DebugAutomation {
                 try? await Task.sleep(for: .milliseconds(90))
                 session.pointer(buttons: [], at: point)
                 try? await Task.sleep(for: .milliseconds(250))
+            case "pinch", "turn":
+                // pinch=1.5@640,400 spreads the fingers to half as large again
+                // there; turn=30@640,400 turns them 30 degrees anticlockwise.
+                guard let at = argument.lastIndex(of: "@"),
+                      let amount = Double(argument[..<at]) else { continue }
+                let parts = argument[argument.index(after: at)...].split(separator: ",").compactMap { Double($0) }
+                guard parts.count == 2 else { continue }
+                let point = CGPoint(x: parts[0], y: parts[1])
+                session.pointer(buttons: [], at: point)
+                try? await Task.sleep(for: .milliseconds(200))
+                let steps = 12
+                let send: (CGFloat, TrackpadPhase) -> Void = verb == "pinch"
+                    ? { session.magnify(by: $0, phase: $1, at: point) }
+                    : { session.rotate(by: $0, phase: $1, at: point) }
+                send(0, .began)
+                for _ in 0..<steps {
+                    try? await Task.sleep(for: .milliseconds(16))
+                    send(verb == "pinch" ? CGFloat(pow(amount, 1 / Double(steps)) - 1) : CGFloat(amount / Double(steps)), .changed)
+                }
+                try? await Task.sleep(for: .milliseconds(16))
+                send(0, .ended)
+                try? await Task.sleep(for: .milliseconds(300))
+            case "scroll":
+                // scroll=0,-120@640,400 scrolls with two fingers, with phases.
+                guard let at = argument.lastIndex(of: "@") else { continue }
+                let amounts = argument[..<at].split(separator: ",").compactMap { Double($0) }
+                let parts = argument[argument.index(after: at)...].split(separator: ",").compactMap { Double($0) }
+                guard amounts.count == 2, parts.count == 2 else { continue }
+                let point = CGPoint(x: parts[0], y: parts[1])
+                session.pointer(buttons: [], at: point)
+                session.gesture(.began, at: point)
+                session.scroll(by: .zero, at: point, phase: .began)
+                for _ in 0..<12 {
+                    try? await Task.sleep(for: .milliseconds(16))
+                    session.scroll(by: CGSize(width: amounts[0] / 12, height: amounts[1] / 12), at: point, phase: .changed)
+                }
+                session.scroll(by: .zero, at: point, phase: .ended)
+                session.gesture(.ended, at: point)
+                try? await Task.sleep(for: .milliseconds(300))
+            case "smartzoom", "lookup":
+                let parts = argument.split(separator: ",").compactMap { Double($0) }
+                guard parts.count == 2 else { continue }
+                let point = CGPoint(x: parts[0], y: parts[1])
+                session.pointer(buttons: [], at: point)
+                try? await Task.sleep(for: .milliseconds(200))
+                if verb == "lookup" {
+                    session.lookUp(at: point)
+                } else {
+                    session.smartMagnify(at: point)
+                }
+                try? await Task.sleep(for: .milliseconds(300))
             case "drop":
                 guard let at = argument.lastIndex(of: "@") else { continue }
                 let url = URL(fileURLWithPath: String(argument[..<at]))
@@ -414,6 +652,8 @@ enum DebugAutomation {
                 session.engine.sendClipboardText(argument)
             case "curtain":
                 session.setCurtain(argument == "on", message: "Back soon")
+            case "pw":
+                session.typePassword()
             case "lock":
                 session.end()
             case "w":
@@ -504,6 +744,7 @@ enum DebugAutomation {
     private static func writeReport(for session: RemoteSession, prefix: String) {
         var report: [String: Any] = [
             "phase": String(describing: session.phase),
+            "loginWindowOffer": session.offersLoginWindowPassword,
             "requestedQuality": session.requestedQuality.rawValue,
             "activeQuality": session.activeQuality.rawValue,
             "isHighPerformance": session.engine.isHighPerformanceMode,
@@ -517,6 +758,9 @@ enum DebugAutomation {
             ],
             "displayCount": session.engine.activeVideoDisplayCount,
             "displayFrames": session.arrangement.frames.map { [$0.minX, $0.minY, $0.width, $0.height] },
+            "remoteDisplays": session.engine.remoteDisplays.map {
+                [Double($0.id), $0.frame.minX, $0.frame.minY, $0.frame.width, $0.frame.height]
+            },
             "canDropFiles": session.canDropFiles,
             "canFetchFiles": session.canFetchFiles,
             "fileTransfers": session.fileTransfers.transfers.map { transfer in
@@ -537,6 +781,8 @@ enum DebugAutomation {
             "cursorRendering": session.engine.activeCursorRendering.rawValue,
             "encryption": String(describing: session.engine.negotiatedContentEncryption),
             "clipboardRequest": session.engine.supportsRemoteClipboardRequest,
+            "route": String(describing: session.route),
+            "securityType": session.engine.getDiagnostics().selectedSecurityType.map { String(describing: $0) } ?? "",
         ]
         if let reason = session.fallbackReason {
             report["fallbackReason"] = reason

@@ -488,8 +488,10 @@ final class SSHChannelStream: Sendable {
     func failure(for error: any Error) -> SSHChannelStreamError {
         if let error = error as? NIOSSHError, error.type == .tcpShutdown {
             // The SSH connection died under the channel. Name what killed it.
-            let cause = connectionLog.lastFailure.map { ": \($0)" } ?? ""
-            return .failed("The SSH connection was lost\(cause)")
+            guard let cause = connectionLog.lastFailure else {
+                return .failed(String(localized: "The SSH connection was lost"))
+            }
+            return .failed(String(localized: "The SSH connection was lost: \(cause)"))
         }
         return SSHError.isClosure(error) ? .closed : .failed(SSHError.describe(error))
     }

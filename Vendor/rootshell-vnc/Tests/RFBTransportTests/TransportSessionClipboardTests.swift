@@ -278,6 +278,12 @@ final class TransportSessionClipboardTests: XCTestCase {
         await session.disconnect()
     }
 
+    func testServerCutTextIsReadAsUTF8ThenAsWindowsCodePage() {
+        XCTAssertEqual(TransportSession.serverCutText(Data("é ş".utf8)), "é ş")
+        // TightVNC on Windows: the euro sign, é and an em dash in code page 1252.
+        XCTAssertEqual(TransportSession.serverCutText(Data([0x80, 0x20, 0xE9, 0x97])), "€ é—")
+    }
+
     // MARK: - Helpers
 
     private func connectAppleServer() async throws -> (TransportSession, ScriptedRFBConnection) {

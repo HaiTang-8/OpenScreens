@@ -90,6 +90,22 @@ final class AppleMediaRTPIngressTests: XCTestCase {
         XCTAssertEqual(result.gaps, [.init(ssrc: 7, missingPacketCount: 1)])
     }
 
+    /// A Mac never sends a lost packet again, so a hole is waited on only as
+    /// long as a packet that came out of order could take. Held for 300 ms,
+    /// every packet lost on Wi-Fi stopped the picture for that long and then
+    /// let a dozen pictures through at once.
+    func testAHoleIsGivenUpOnAfterTwentyMilliseconds() {
+        var reorder = AppleMediaRTPReorderBuffer()
+        _ = reorder.insert(packet: packet(10), ssrc: 7, sequence: 10, nowNanos: 0)
+        _ = reorder.flushExpired(nowNanos: 10_000_000)
+        XCTAssertTrue(reorder.insert(packet: packet(12), ssrc: 7, sequence: 12, nowNanos: 10_000_000).packets.isEmpty)
+
+        XCTAssertTrue(reorder.flushExpired(nowNanos: 29_000_000).packets.isEmpty, "still waiting")
+        let result = reorder.flushExpired(nowNanos: 30_000_000)
+        XCTAssertEqual(result.packets, [packet(12)])
+        XCTAssertEqual(result.gaps, [.init(ssrc: 7, missingPacketCount: 1)])
+    }
+
     func testConfirmedGapReportsObservedRTPFrameTimestampAndPacketCount() {
         var reorder = makeReorderBuffer()
         let first = rtpPacket(

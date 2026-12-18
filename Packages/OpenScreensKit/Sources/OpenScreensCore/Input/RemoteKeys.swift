@@ -206,26 +206,28 @@ public enum SpecialKey: String, Codable, CaseIterable, Identifiable, Sendable {
 
     public var title: String {
         switch self {
-        case .returnKey: "Return"
-        case .tab: "Tab"
-        case .space: "Space"
-        case .escape: "Escape"
-        case .delete: "Delete"
-        case .forwardDelete: "Forward Delete"
-        case .insert: "Insert"
-        case .home: "Home"
-        case .end: "End"
-        case .pageUp: "Page Up"
-        case .pageDown: "Page Down"
-        case .left: "Left Arrow"
-        case .right: "Right Arrow"
-        case .up: "Up Arrow"
-        case .down: "Down Arrow"
-        case .printScreen: "Print Screen"
-        case .scrollLock: "Scroll Lock"
-        case .pause: "Pause"
-        case .menu: "Menu"
-        case .capsLock: "Caps Lock"
+        case .returnKey: String(localized: "Return")
+        case .tab: String(localized: "Tab")
+        case .space: String(localized: "Space")
+        case .escape: String(localized: "Escape")
+        // Not the word on a button that deletes something, which other
+        // languages say differently.
+        case .delete: String(localized: "Delete (key)", defaultValue: "Delete", comment: "The Delete key of a keyboard.")
+        case .forwardDelete: String(localized: "Forward Delete")
+        case .insert: String(localized: "Insert")
+        case .home: String(localized: "Home")
+        case .end: String(localized: "End")
+        case .pageUp: String(localized: "Page Up")
+        case .pageDown: String(localized: "Page Down")
+        case .left: String(localized: "Left Arrow")
+        case .right: String(localized: "Right Arrow")
+        case .up: String(localized: "Up Arrow")
+        case .down: String(localized: "Down Arrow")
+        case .printScreen: String(localized: "Print Screen")
+        case .scrollLock: String(localized: "Scroll Lock")
+        case .pause: String(localized: "Pause")
+        case .menu: String(localized: "Menu")
+        case .capsLock: String(localized: "Caps Lock")
         }
     }
 
@@ -355,6 +357,23 @@ public struct RemoteShortcut: Identifiable, Codable, Hashable, Sendable {
 // MARK: - Built-in shortcuts
 
 extension RemoteShortcut {
+    /// What a Mac does when three fingers are swiped on its own trackpad,
+    /// taken from the built-in shortcuts so that the two of them cannot
+    /// disagree about which keys Mission Control answers to.
+    ///
+    /// The shortcut is found by its identifier and not by its name, which is
+    /// in the user's language.
+    public static func macSystemGesture(for swipe: SwipeDirection) -> RemoteShortcut? {
+        let index = switch swipe {
+        case .up: 0x103     // Mission Control
+        case .down: 0x104   // App Exposé
+        case .left: 0x107   // Next Space
+        case .right: 0x106  // Previous Space
+        }
+        let id = builtInID(index)
+        return macShortcuts.first { $0.id == id }
+    }
+
     /// Shortcuts worth having one tap away for a kind of computer.
     public static func builtIn(for kind: ComputerKind) -> [RemoteShortcut] {
         switch kind {
@@ -362,6 +381,14 @@ extension RemoteShortcut {
         case .windows: windowsShortcuts
         case .linux, .raspberryPi, .other: linuxShortcuts
         }
+    }
+
+    /// The stable identifier of a built-in shortcut, which it keeps across
+    /// launches and in every language.
+    private static func builtInID(_ index: Int) -> UUID {
+        let suffix = String(index, radix: 16, uppercase: true)
+        let padded = String(repeating: "0", count: 12 - suffix.count) + suffix
+        return UUID(uuidString: "0F5C0000-0000-4000-8000-\(padded)") ?? UUID()
     }
 
     // Stable identifiers so a built-in shortcut keeps its identity across launches.
@@ -372,10 +399,8 @@ extension RemoteShortcut {
         _ key: RemoteKey,
         _ symbol: String
     ) -> RemoteShortcut {
-        let suffix = String(index, radix: 16, uppercase: true)
-        let padded = String(repeating: "0", count: 12 - suffix.count) + suffix
-        return RemoteShortcut(
-            id: UUID(uuidString: "0F5C0000-0000-4000-8000-\(padded)") ?? UUID(),
+        RemoteShortcut(
+            id: builtInID(index),
             name: name,
             modifiers: modifiers,
             key: key,
@@ -383,50 +408,50 @@ extension RemoteShortcut {
     }
 
     static let macShortcuts: [RemoteShortcut] = [
-        make(0x101, "Spotlight", [.command], .special(.space), "magnifyingglass"),
-        make(0x102, "App Switcher", [.command], .special(.tab), "rectangle.on.rectangle"),
-        make(0x103, "Mission Control", [.control], .special(.up), "rectangle.3.group"),
-        make(0x104, "App Exposé", [.control], .special(.down), "rectangle.stack"),
-        make(0x105, "Show Desktop", [], .function(11), "menubar.dock.rectangle"),
-        make(0x106, "Previous Space", [.control], .special(.left), "arrow.left.square"),
-        make(0x107, "Next Space", [.control], .special(.right), "arrow.right.square"),
-        make(0x108, "Hide Application", [.command], .character("h"), "eye.slash"),
-        make(0x109, "Quit Application", [.command], .character("q"), "xmark.square"),
-        make(0x10A, "Close Window", [.command], .character("w"), "xmark.rectangle"),
-        make(0x10B, "Force Quit", [.option, .command], .special(.escape), "exclamationmark.octagon"),
-        make(0x10C, "Screenshot", [.shift, .command], .character("5"), "camera.viewfinder"),
-        make(0x10D, "Lock Screen", [.control, .command], .character("q"), "lock"),
-        make(0x10E, "Toggle Dock", [.option, .command], .character("d"), "dock.rectangle"),
-        make(0x10F, "Emoji Picker", [.control, .command], .special(.space), "face.smiling"),
+        make(0x101, String(localized: "Spotlight"), [.command], .special(.space), "magnifyingglass"),
+        make(0x102, String(localized: "App Switcher"), [.command], .special(.tab), "rectangle.on.rectangle"),
+        make(0x103, String(localized: "Mission Control"), [.control], .special(.up), "rectangle.3.group"),
+        make(0x104, String(localized: "App Exposé"), [.control], .special(.down), "rectangle.stack"),
+        make(0x105, String(localized: "Show Desktop"), [], .function(11), "menubar.dock.rectangle"),
+        make(0x106, String(localized: "Previous Space"), [.control], .special(.left), "arrow.left.square"),
+        make(0x107, String(localized: "Next Space"), [.control], .special(.right), "arrow.right.square"),
+        make(0x108, String(localized: "Hide Application"), [.command], .character("h"), "eye.slash"),
+        make(0x109, String(localized: "Quit Application"), [.command], .character("q"), "xmark.square"),
+        make(0x10A, String(localized: "Close Window"), [.command], .character("w"), "xmark.rectangle"),
+        make(0x10B, String(localized: "Force Quit"), [.option, .command], .special(.escape), "exclamationmark.octagon"),
+        make(0x10C, String(localized: "Screenshot"), [.shift, .command], .character("5"), "camera.viewfinder"),
+        make(0x10D, String(localized: "Lock Screen"), [.control, .command], .character("q"), "lock"),
+        make(0x10E, String(localized: "Toggle Dock"), [.option, .command], .character("d"), "dock.rectangle"),
+        make(0x10F, String(localized: "Emoji Picker"), [.control, .command], .special(.space), "face.smiling"),
     ]
 
     static let windowsShortcuts: [RemoteShortcut] = [
         make(0x201, "Ctrl+Alt+Del", [.control, .option], .special(.forwardDelete), "exclamationmark.shield"),
-        make(0x202, "Start Menu", [.control], .special(.escape), "square.grid.2x2"),
-        make(0x203, "Switch Windows", [.option], .special(.tab), "rectangle.on.rectangle"),
-        make(0x204, "Task View", [.command], .special(.tab), "rectangle.3.group"),
-        make(0x205, "Show Desktop", [.command], .character("d"), "menubar.dock.rectangle"),
-        make(0x206, "File Explorer", [.command], .character("e"), "folder"),
-        make(0x207, "Run", [.command], .character("r"), "play.rectangle"),
-        make(0x208, "Task Manager", [.control, .shift], .special(.escape), "chart.bar"),
-        make(0x209, "Close Window", [.option], .function(4), "xmark.rectangle"),
-        make(0x20A, "Lock", [.command], .character("l"), "lock"),
-        make(0x20B, "Settings", [.command], .character("i"), "gearshape"),
-        make(0x20C, "Screenshot", [.shift, .command], .character("s"), "camera.viewfinder"),
-        make(0x20D, "Print Screen", [], .special(.printScreen), "printer"),
+        make(0x202, String(localized: "Start Menu"), [.control], .special(.escape), "square.grid.2x2"),
+        make(0x203, String(localized: "Switch Windows"), [.option], .special(.tab), "rectangle.on.rectangle"),
+        make(0x204, String(localized: "Task View"), [.command], .special(.tab), "rectangle.3.group"),
+        make(0x205, String(localized: "Show Desktop"), [.command], .character("d"), "menubar.dock.rectangle"),
+        make(0x206, String(localized: "File Explorer"), [.command], .character("e"), "folder"),
+        make(0x207, String(localized: "Run"), [.command], .character("r"), "play.rectangle"),
+        make(0x208, String(localized: "Task Manager"), [.control, .shift], .special(.escape), "chart.bar"),
+        make(0x209, String(localized: "Close Window"), [.option], .function(4), "xmark.rectangle"),
+        make(0x20A, String(localized: "Lock"), [.command], .character("l"), "lock"),
+        make(0x20B, String(localized: "Settings"), [.command], .character("i"), "gearshape"),
+        make(0x20C, String(localized: "Screenshot"), [.shift, .command], .character("s"), "camera.viewfinder"),
+        make(0x20D, String(localized: "Print Screen"), [], .special(.printScreen), "printer"),
     ]
 
     static let linuxShortcuts: [RemoteShortcut] = [
         make(0x301, "Ctrl+Alt+Del", [.control, .option], .special(.forwardDelete), "exclamationmark.shield"),
-        make(0x302, "Activities", [.command], .special(.space), "square.grid.2x2"),
-        make(0x303, "Switch Windows", [.option], .special(.tab), "rectangle.on.rectangle"),
-        make(0x304, "Terminal", [.control, .option], .character("t"), "terminal"),
-        make(0x305, "Close Window", [.option], .function(4), "xmark.rectangle"),
-        make(0x306, "Run Command", [.option], .function(2), "play.rectangle"),
-        make(0x307, "Lock", [.command], .character("l"), "lock"),
-        make(0x308, "Show Desktop", [.command], .character("d"), "menubar.dock.rectangle"),
-        make(0x309, "Print Screen", [], .special(.printScreen), "printer"),
-        make(0x30A, "Virtual Console 1", [.control, .option], .function(1), "1.square"),
-        make(0x30B, "Virtual Console 7", [.control, .option], .function(7), "7.square"),
+        make(0x302, String(localized: "Activities"), [.command], .special(.space), "square.grid.2x2"),
+        make(0x303, String(localized: "Switch Windows"), [.option], .special(.tab), "rectangle.on.rectangle"),
+        make(0x304, String(localized: "Terminal"), [.control, .option], .character("t"), "terminal"),
+        make(0x305, String(localized: "Close Window"), [.option], .function(4), "xmark.rectangle"),
+        make(0x306, String(localized: "Run Command"), [.option], .function(2), "play.rectangle"),
+        make(0x307, String(localized: "Lock"), [.command], .character("l"), "lock"),
+        make(0x308, String(localized: "Show Desktop"), [.command], .character("d"), "menubar.dock.rectangle"),
+        make(0x309, String(localized: "Print Screen"), [], .special(.printScreen), "printer"),
+        make(0x30A, String(localized: "Virtual Console 1"), [.control, .option], .function(1), "1.square"),
+        make(0x30B, String(localized: "Virtual Console 7"), [.control, .option], .function(7), "7.square"),
     ]
 }

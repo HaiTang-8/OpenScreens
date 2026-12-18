@@ -1216,6 +1216,11 @@ final class ClientMessageTests: XCTestCase {
         XCTAssertEqual(data.count, 8 + 4)
     }
 
+    func testClientCutTextIsLatin1WithAQuestionMarkForWhatLatin1CannotCarry() {
+        let data = ClientMessage.clientCutText("é ş").serialize()
+        XCTAssertEqual([UInt8](data.suffix(from: 4)), [0, 0, 0, 3, 0xE9, 0x20, 0x3F])
+    }
+
     func testEquatable() {
         let a = ClientMessage.keyEvent(downFlag: true, key: 65)
         let b = ClientMessage.keyEvent(downFlag: true, key: 65)

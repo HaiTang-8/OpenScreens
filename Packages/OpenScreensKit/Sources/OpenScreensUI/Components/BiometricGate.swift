@@ -3,22 +3,58 @@ import SwiftUI
 
 /// Device-owner authentication for the optional app lock.
 enum BiometricGate {
-    /// What the device unlocks with, for labels: "Face ID", "Touch ID", …
-    static var methodName: String {
+    /// What the device unlocks with.
+    enum Method {
+        case faceID, touchID, opticID, biometrics
+        /// The password of the account on a Mac.
+        case password
+        /// The passcode of an iPhone or iPad.
+        case passcode
+    }
+
+    static var method: Method {
         let context = LAContext()
         var error: NSError?
         guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error) else {
             #if os(macOS)
-            return "Your Password"
+            return .password
             #else
-            return "Your Passcode"
+            return .passcode
             #endif
         }
         switch context.biometryType {
-        case .faceID: return "Face ID"
-        case .touchID: return "Touch ID"
-        case .opticID: return "Optic ID"
-        default: return "Biometrics"
+        case .faceID: return .faceID
+        case .touchID: return .touchID
+        case .opticID: return .opticID
+        default: return .biometrics
+        }
+    }
+
+    // Each label is a whole one. With the name of the method put into a
+    // sentence, a language that words or spaces it differently around each
+    // name could not say it.
+
+    /// The button that unlocks the app: "Unlock with Face ID", …
+    static var unlockTitle: String {
+        switch method {
+        case .faceID: String(localized: "Unlock with Face ID")
+        case .touchID: String(localized: "Unlock with Touch ID")
+        case .opticID: String(localized: "Unlock with Optic ID")
+        case .biometrics: String(localized: "Unlock with Biometrics")
+        case .password: String(localized: "Unlock with Your Password")
+        case .passcode: String(localized: "Unlock with Your Passcode")
+        }
+    }
+
+    /// The switch that turns the lock on: "Require Face ID to Open", …
+    static var requirementTitle: String {
+        switch method {
+        case .faceID: String(localized: "Require Face ID to Open")
+        case .touchID: String(localized: "Require Touch ID to Open")
+        case .opticID: String(localized: "Require Optic ID to Open")
+        case .biometrics: String(localized: "Require Biometrics to Open")
+        case .password: String(localized: "Require Your Password to Open")
+        case .passcode: String(localized: "Require Your Passcode to Open")
         }
     }
 
@@ -68,7 +104,7 @@ public final class AppLock {
         guard !isUnlocked, !isAuthenticating else { return }
         isAuthenticating = true
         defer { isAuthenticating = false }
-        if await BiometricGate.authenticate(reason: "Unlock your computers") {
+        if await BiometricGate.authenticate(reason: String(localized: "Unlock your computers")) {
             isUnlocked = true
         }
     }
@@ -125,7 +161,7 @@ struct AppLockModifier: ViewModifier {
                     .foregroundStyle(.secondary)
                 Text("OpenScreens Is Locked")
                     .font(.title2.weight(.semibold))
-                Button("Unlock with \(BiometricGate.methodName)") {
+                Button(BiometricGate.unlockTitle) {
                     Task { await unlockIfNeeded() }
                 }
                 .glassProminentButtonStyle()

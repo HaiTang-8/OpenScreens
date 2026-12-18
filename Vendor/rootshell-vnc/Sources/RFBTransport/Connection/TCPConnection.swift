@@ -241,13 +241,26 @@ public actor TCPConnection: RFBConnection {
             // otherwise only inferable from the media path's own log line.
             log.info("Selected peer \(peerDescription) over \(pathDescription)")
         } catch {
-            let protocolError = refusal.wasRefused
-                ? Self.refusedError
-                : VNCProtocolError.ioError(
-                    "Connection failed: \(error.localizedDescription)")
+            let protocolError = Self.dialError(error, refused: refusal.wasRefused)
             handler.finish(throwing: protocolError)
             throw protocolError
         }
+    }
+
+    /// What a dial that failed is reported as.
+    ///
+    /// A computer that did not answer in time is a timeout, said as one, so
+    /// that it can be told apart from other failures without reading the
+    /// words of an error, which are not the same in every language. It used
+    /// to be passed on as "Connection failed: The operation couldn't be
+    /// completed. (NIOCore.ChannelError error 0.)", and that was what people
+    /// were shown.
+    static func dialError(_ error: any Error, refused: Bool) -> VNCProtocolError {
+        if refused { return refusedError }
+        if case ChannelError.connectTimeout = error { return .timeout }
+        if let error = error as? NWError, case .posix(.ETIMEDOUT) = error { return .timeout }
+        if let error = error as? POSIXError, error.code == .ETIMEDOUT { return .timeout }
+        return .ioError("Connection failed: \(error.localizedDescription)")
     }
 
     public func read(exactly count: Int) async throws -> Data {

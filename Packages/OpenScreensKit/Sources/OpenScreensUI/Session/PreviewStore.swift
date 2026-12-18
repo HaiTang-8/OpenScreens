@@ -128,7 +128,9 @@ public enum ScreenshotEncoder {
     public static func fileName(for computerName: String, date: Date = .now) -> String {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss"
+        formatter.dateFormat = String(
+            localized: "yyyy-MM-dd 'at' HH.mm.ss",
+            comment: "The date in the name of a screenshot file, as a date format: only the word in quotes is to be translated, or left out.")
         let safeName = computerName
             .components(separatedBy: CharacterSet(charactersIn: "/:\\"))
             .joined(separator: "-")

@@ -52,13 +52,24 @@ public struct SessionView: View {
             }
 
             SessionStatusOverlay(session: session, onClose: onClose)
+                #if os(iOS)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                // Set down like a laptop, the half under the fold is the
+                // keyboard's: the card goes in the middle of the half above
+                // it, where the desktop will be, and not across the crease
+                // where the keys and the on-screen keyboard cover it. The
+                // deck is measured from the bottom of the screen, so this is
+                // too.
+                .padding(.bottom, session.canvasBridge.deckIsLaptop ? session.canvasBridge.deckInset : 0)
+                .ignoresSafeArea(.container, edges: session.canvasBridge.deckIsLaptop ? .bottom : [])
+                #endif
         }
         .animation(.smooth(duration: 0.28), value: session.phase)
         .task(id: session.id) {
             // Give the canvas one layout pass first, so a desktop that follows
             // the window is created at the right size from the start.
             try? await Task.sleep(for: .milliseconds(80))
-            session.start()
+            session.startIfNeverStarted()
         }
         .onChange(of: session.phase) { _, phase in
             if phase == .ended {
@@ -75,7 +86,7 @@ struct StatisticsOverlay: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             if let statistics = session.statistics {
-                row("Mode", statistics.quality.title)
+                row("Mode", session.modeTitle)
                 row("Size", "\(Int(statistics.remoteSize.width)) × \(Int(statistics.remoteSize.height))")
                 if let fps = statistics.framesPerSecond {
                     row("Frames", "\(Int(fps.rounded())) fps")
@@ -92,10 +103,15 @@ struct StatisticsOverlay: View {
                 if let hardware = statistics.usesHardwareDecoder {
                     // Software means this device cannot decode the stream
                     // in hardware, and nothing else matters as much.
-                    row("Decoder", hardware ? "Hardware" : "Software")
+                    row("Decoder", hardware ? String(localized: "Hardware") : String(localized: "Software"))
                 }
                 if let encryption = statistics.encryption {
                     row("Security", encryption)
+                }
+                if session.route == .tailscale {
+                    // At home, a Mac saved with its Tailscale address is
+                    // smoother reached across the local network.
+                    row("Network", "Tailscale")
                 }
             } else {
                 Text("Measuring…")
@@ -110,7 +126,7 @@ struct StatisticsOverlay: View {
         .onDisappear { session.setStatisticsActive(false) }
     }
 
-    private func row(_ label: String, _ value: String) -> some View {
+    private func row(_ label: LocalizedStringKey, _ value: String) -> some View {
         HStack(spacing: 8) {
             Text(label)
                 .foregroundStyle(.secondary)

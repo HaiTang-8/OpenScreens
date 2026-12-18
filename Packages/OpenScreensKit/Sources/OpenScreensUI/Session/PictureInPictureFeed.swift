@@ -1,0 +1,128 @@
+import CoreVideo
+import OpenScreensCore
+import QuartzCore
+import rootshellVNC
+
+/// Hands a Picture in Picture window the pictures a session shows, as they
+/// are shown, no closer together than the window wants them.
+///
+/// What it hands on is the picture on the session's own screen, itself: in
+/// High Performance the decoder's own picture, or the one the bands were
+/// stitched into, and in Standard the surface the framebuffer was copied
+/// to. Nothing is copied or drawn on the way. With two displays it is the
+/// first display's picture.
+///
+/// Pictures are taken as the session shows them, so a still screen costs
+/// nothing. One that comes before its turn waits for it, unless a newer one
+/// takes its place, and is handed on when its turn comes: the window does
+/// not stop short of the last picture shown. See ``PictureInPicturePacer``.
+/// Nothing is handed on while the engine's presentation policy forbids
+/// drawing, as it does while the device may be locked.
+final class PictureInPictureFeed {
+    /// How far apart pictures are handed on, in seconds: zero for every one
+    /// as it comes, nil for none at all.
+    var interval: TimeInterval? {
+        didSet {
+            guard interval != oldValue else { return }
+            follow()
+        }
+    }
+
+    private weak var session: RemoteSession?
+    private let give: (CVPixelBuffer) -> Void
+    private var pacer = PictureInPicturePacer<CVPixelBuffer>(interval: 0)
+    /// Hands on the picture waiting, when its turn comes.
+    private var turn: Task<Void, Never>?
+    /// Whether the session tells this feed of each picture it shows.
+    private var isFollowing = false
+
+    /// - Parameter give: What to do with each picture handed on, on the main
+    ///   actor.
+    init(session: RemoteSession, give: @escaping (CVPixelBuffer) -> Void) {
+        self.session = session
+        self.give = give
+    }
+
+    isolated deinit {
+        turn?.cancel()
+    }
+
+    private func follow() {
+        guard let interval else {
+            stopFollowing()
+            return
+        }
+        pacer.interval = interval
+        guard !isFollowing else {
+            // At another rate, the picture waiting is due at another time.
+            scheduleTurn(again: true)
+            return
+        }
+        guard let engine = session?.engine else { return }
+        isFollowing = true
+        engine.videoBandRenderer.onPicturePresented = { [weak self] picture in
+            self?.offer(picture)
+        }
+        engine.framebufferPresenter.onPicturePresented = { [weak self] picture in
+            self?.offer(picture)
+        }
+        // What is on the screen now: a still screen shows no other.
+        if let picture = presentedPicture {
+            offer(picture)
+        }
+    }
+
+    private func stopFollowing() {
+        guard isFollowing else { return }
+        isFollowing = false
+        session?.engine.videoBandRenderer.onPicturePresented = nil
+        session?.engine.framebufferPresenter.onPicturePresented = nil
+        turn?.cancel()
+        turn = nil
+        pacer.reset()
+    }
+
+    /// The picture on the session's own screen now, or on its first
+    /// display's.
+    private var presentedPicture: CVPixelBuffer? {
+        guard let engine = session?.engine else { return nil }
+        return engine.isHighPerformanceMode
+            ? engine.videoBandRenderer.presentedPicture
+            : engine.framebufferPresenter.presentedPicture
+    }
+
+    /// The session showed `picture`.
+    private func offer(_ picture: CVPixelBuffer) {
+        if let picture = pacer.offer(picture, at: CACurrentMediaTime()) {
+            hand(picture)
+        }
+        scheduleTurn()
+    }
+
+    private func hand(_ picture: CVPixelBuffer) {
+        // Nothing may be drawn while the device may be locked, a window of
+        // the system's included: the process is killed for it. The session
+        // shows nothing then either, and what it shows once it may again
+        // comes here as any picture does.
+        guard !VNCPresentationPolicy.isPresentationProhibited() else { return }
+        give(picture)
+    }
+
+    /// Hands on the picture waiting once its turn has come.
+    private func scheduleTurn(again: Bool = false) {
+        if again {
+            turn?.cancel()
+            turn = nil
+        }
+        guard turn == nil, let due = pacer.dueTime else { return }
+        turn = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(max(0, due - CACurrentMediaTime())))
+            guard !Task.isCancelled, let self else { return }
+            turn = nil
+            if let picture = pacer.take(at: CACurrentMediaTime()) {
+                hand(picture)
+            }
+            scheduleTurn()
+        }
+    }
+}

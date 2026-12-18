@@ -161,10 +161,22 @@ struct SessionWindow: View {
             .navigationTitle(session.computer.displayName)
             .navigationSubtitle(subtitle(for: session))
             .sessionToolbar(for: session)
+            // In full screen the remote screen gets all of it: the title and
+            // toolbar come back with the menu bar when the pointer goes to
+            // the top, unless they are to stay.
+            .windowToolbarFullScreenVisibility(
+                model.settings.alwaysShowsToolbarInFullScreen ? .visible : .onHover)
             .focusedSceneValue(\.activeSession, session)
             .frame(minWidth: 480, minHeight: 320)
             .onDisappear {
                 model.sessions.close(session)
+            }
+            .onReceive(NotificationCenter.default.publisher(
+                for: NSApplication.willTerminateNotification)) { _ in
+                // Quitting with the window open ends the session without
+                // closing it. The library's window says so for every
+                // session, but it may have been closed by now.
+                session.noteUse()
             }
         } else {
             // A session window restored without its session has nothing to show.
@@ -179,14 +191,17 @@ struct SessionWindow: View {
         switch session.phase {
         case .connected:
             let size = session.remoteSize
-            guard size.width > 0 else { return session.activeQuality.title }
-            return "\(session.activeQuality.title) — \(Int(size.width)) × \(Int(size.height))"
-        case .connecting, .idle: return "Connecting…"
-        case .reconnecting: return "Reconnecting…"
-        case .awaitingCredentials: return "Waiting for sign in"
+            guard size.width > 0 else { return session.modeTitle }
+            return "\(session.modeTitle) — \(Int(size.width)) × \(Int(size.height))"
+        case .connecting, .idle: return String(localized: "Connecting…")
+        case .reconnecting: return String(localized: "Reconnecting…")
+        case .awaitingCredentials: return String(localized: "Waiting for sign in")
         case .awaitingHostKey(let prompt):
-            return prompt.subject == .sshServer ? "Verifying the SSH server" : "Verifying the computer"
-        case .failed: return "Not connected"
+            return prompt.subject == .sshServer
+                ? String(localized: "Verifying the SSH server")
+                : String(localized: "Verifying the computer")
+        case .awaitingSessionChoice: return String(localized: "Choosing a session")
+        case .failed: return String(localized: "Not connected")
         case .ended: return ""
         }
     }

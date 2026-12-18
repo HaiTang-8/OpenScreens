@@ -109,6 +109,9 @@ struct HEVCPresentationTimeline {
         return sequentialCounter * Self.step
     }
 
+    /// The ordinal the next call to ``next()`` hands out.
+    var nextOrdinal: Int64 { Int64(sequentialCounter) }
+
     mutating func reset() {
         sequentialCounter = 0
     }
@@ -125,10 +128,16 @@ public final class VideoStreamManager: @unchecked Sendable {
     /// Delivers a decoded frame and the source SSRC (which screen band it is).
     public typealias FrameCallback = @Sendable (CVPixelBuffer, UInt32) -> Void
 
+    /// Delivers a decoded frame, the source SSRC, and when the sender took it.
+    public typealias TimedFrameCallback = @Sendable (CVPixelBuffer, UInt32, VideoFrameTiming) -> Void
+
     private let lock = NSLock()
     private var decoder: HEVCDecoder?
     private var demuxer: RTPDemuxer
-    private var frameCallback: FrameCallback?
+    private var frameCallback: TimedFrameCallback?
+    /// The RTP timestamp of each frame given to the decoder and not yet out
+    /// of it, by the ordinal of its presentation time.
+    private var timestampsByOrdinal: [Int64: UInt32] = [:]
     private var _isActive: Bool = false
     private var usesDecodingOrderNumbers = true
     private var numberOfTiles = 4
@@ -142,6 +151,9 @@ public final class VideoStreamManager: @unchecked Sendable {
     private var codedBandHeight = 0
     private var expectedBandCount = 0
     private var presentationTimeline = HEVCPresentationTimeline()
+    /// Puts the current decoder's pictures back in the order they were
+    /// given in. Replaced with the decoder.
+    private var decodedFrameOrderer: DecodedFrameOrderer?
     private var submittedFrameCount: UInt64 = 0
     private var decoderOutputCount: UInt64 = 0
     private var lastSubmissionNanos: UInt64 = 0
@@ -214,9 +226,18 @@ public final class VideoStreamManager: @unchecked Sendable {
         public var framesDroppedWhileGated = 0
         public var irapsDecoded = 0
         public var gatedBandCount = 0
+        /// Pictures that never came, given to the decoder as the picture
+        /// before them again.
+        public var picturesStoodIn = 0
+        /// Pictures not given to the decoder because a picture they are made
+        /// from was not there and could not be stood in for.
+        public var picturesWithheld = 0
         public init() {}
     }
     private var lossStats = LossStats()
+    /// What a one-source stream's pictures are made from. See
+    /// ``HEVCReferenceTracker``.
+    private var referenceTracker = HEVCReferenceTracker()
 
     // MARK: - Compound-frame decode ordering
 
@@ -301,6 +322,25 @@ public final class VideoStreamManager: @unchecked Sendable {
         numberOfTiles: Int? = nil,
         frameCallback: @escaping FrameCallback
     ) {
+        startStream(
+            streamID: streamID,
+            width: width,
+            height: height,
+            usesDecodingOrderNumbers: usesDecodingOrderNumbers,
+            numberOfTiles: numberOfTiles,
+            timedFrameCallback: { pixelBuffer, ssrc, _ in frameCallback(pixelBuffer, ssrc) })
+    }
+
+    /// Starts a stream whose frames come with the time the sender took them,
+    /// for showing them at the pace they were taken.
+    public func startStream(
+        streamID: UInt32,
+        width: Int,
+        height: Int,
+        usesDecodingOrderNumbers: Bool = true,
+        numberOfTiles: Int? = nil,
+        timedFrameCallback frameCallback: @escaping TimedFrameCallback
+    ) {
         lock.lock()
         let retiredDecoders = _stopStreamLocked()
         self.streamID = streamID
@@ -318,6 +358,7 @@ public final class VideoStreamManager: @unchecked Sendable {
         self.lastSubmissionNanos = 0
         self.lastDecoderOutputNanos = 0
         self.droppedPacketLogCount = 0
+        self.referenceTracker.reset()
         self.multiNALAccessUnitLogCount = 0
         self.gatedIRAPLogCount = 0
         self._isActive = true
@@ -497,6 +538,10 @@ public final class VideoStreamManager: @unchecked Sendable {
                     // a gated band is dropped (its reference chain is broken —
                     // decoding it would render macroblocks, not fail).
                     guard shouldDecodeVCL(nalType: nalType, ssrc: accessUnit.ssrc) else { continue }
+                    if !usesDecodingOrderNumbers,
+                       !prepareToDecode(firstSlice: firstNAL, ssrc: accessUnit.ssrc) {
+                        continue
+                    }
                     logMultiNALAccessUnitIfNeeded(
                         don: accessUnit.don,
                         count: nalUnits.count)
@@ -528,6 +573,7 @@ public final class VideoStreamManager: @unchecked Sendable {
                     let pts = CMTime(
                         value: nextPresentationTimeValue(),
                         timescale: HEVCPresentationTimeline.timescale)
+                    noteTimestamp(accessUnit.timestamp, presentationValue: pts.value)
                     let recoveryIDRArmed = armRecoveryIDRIfNeeded(
                         nalType: nalType,
                         presentationTime: pts)
@@ -799,10 +845,97 @@ public final class VideoStreamManager: @unchecked Sendable {
 
     // MARK: - Private
 
+    /// Reads a picture of a one-source stream before it is decoded, and
+    /// gives the decoder stand-ins for the pictures before it that never
+    /// came. Answers whether the picture goes to the decoder.
+    ///
+    /// A Mac does not send a lost packet again and does not answer a request
+    /// for a key frame. Without the stand-ins, a hardware decoder fails the
+    /// first picture made from a lost one, and makes nothing more.
+    private func prepareToDecode(firstSlice: Data, ssrc: UInt32) -> Bool {
+        // The decoder's own lock is never taken under this one: shutting a
+        // decoder down holds it while VideoToolbox finishes, and what it
+        // finishes records its progress under this one.
+        lock.lock()
+        let currentDecoder = decoderFailureLatch.hasFailed ? nil : decoder
+        lock.unlock()
+        let readyDecoder = currentDecoder.flatMap { $0.isReady ? $0 : nil }
+
+        lock.lock()
+        guard let picture = referenceTracker.examine(firstSlice: firstSlice) else {
+            lock.unlock()
+            // Unread: the decoder judges, as it always did.
+            return true
+        }
+        var standIns: [Data] = []
+        var gives = picture.verdict != .missingReference
+        if !gives, readyDecoder != nil,
+           let plan = referenceTracker.standIns(before: picture),
+           let parameters = referenceTracker.pictureParameters[picture.pictureParameterSetID],
+           let sequence = referenceTracker.sequenceParameters[parameters.sequenceID],
+           let writer = HEVCStandInPictureWriter(sequence: sequence, picture: parameters) {
+            let units = plan.compactMap { writer.makePicture(order: $0.order, keeping: $0.keeping) }
+            if units.count == plan.count {
+                plan.forEach { referenceTracker.noteStandIn($0) }
+                standIns = units
+                gives = true
+            }
+        }
+        if gives {
+            referenceTracker.noteGiven(picture)
+            lossStats.picturesStoodIn += standIns.count
+        } else {
+            referenceTracker.noteWithheld(picture)
+            lossStats.picturesWithheld += 1
+        }
+        let decoderForStandIns = readyDecoder
+        lock.unlock()
+
+        if !standIns.isEmpty, let decoderForStandIns {
+            lock.lock()
+            let orderer = decodedFrameOrderer
+            lock.unlock()
+            for unit in standIns {
+                let time = CMTime(
+                    value: nextPresentationTimeValue(),
+                    timescale: HEVCPresentationTimeline.timescale)
+                // It gives no picture; the pictures after it go on.
+                orderer?.skip(pts: time)
+                // Decoded to be made from, not shown: it is the picture on
+                // the screen already.
+                try? decoderForStandIns.decode(
+                    nalUnits: [unit], presentationTime: time,
+                    frameTag: ssrc, showsPicture: false)
+            }
+            log.info("Stood in for \(standIns.count) lost picture(s) before picture \(picture.order)")
+        } else if !gives {
+            log.warning("Withheld picture \(picture.order): a picture it is made from never came")
+        }
+        return gives
+    }
+
     private func nextPresentationTimeValue() -> CMTimeValue {
         lock.lock()
         defer { lock.unlock() }
         return presentationTimeline.next()
+    }
+
+    private func noteTimestamp(_ timestamp: UInt32, presentationValue: CMTimeValue) {
+        let ordinal = Int64(presentationValue) / Int64(HEVCPresentationTimeline.step)
+        lock.lock()
+        timestampsByOrdinal[ordinal] = timestamp
+        // Frames that never came out of the decoder are forgotten after a
+        // while rather than kept for the rest of the session.
+        if timestampsByOrdinal.count > 256 {
+            timestampsByOrdinal = timestampsByOrdinal.filter { $0.key > ordinal - 128 }
+        }
+        lock.unlock()
+    }
+
+    private func takeTimestamp(ordinal: Int64) -> UInt32? {
+        lock.lock()
+        defer { lock.unlock() }
+        return timestampsByOrdinal.removeValue(forKey: ordinal)
     }
 
     /// Detach decoder callbacks while holding `lock`, but never wait for
@@ -812,6 +945,8 @@ public final class VideoStreamManager: @unchecked Sendable {
         streamGeneration &+= 1
         let retiredDecoders = [decoder].compactMap { $0 }
         decoder = nil
+        decodedFrameOrderer = nil
+        timestampsByOrdinal.removeAll()
         demuxer.reset()
         frameCallback = nil
         _isActive = false
@@ -1047,12 +1182,14 @@ public final class VideoStreamManager: @unchecked Sendable {
             return false
         }
         lastDecoderRebuildNanos = now
+        referenceTracker.reset()
         generation = streamGeneration
         currentMediaGeneration = mediaGeneration
         oldDecoder = currentDecoder
         replacement = makeDecoder(
             streamGeneration: generation,
             mediaGeneration: currentMediaGeneration,
+            firstOrdinal: presentationTimeline.nextOrdinal,
             frameCallback: callback)
         vps = pendingVPS
         sps = configuredSPS
@@ -1097,8 +1234,12 @@ public final class VideoStreamManager: @unchecked Sendable {
         lock.lock()
         switch type {
         case .vps: pendingVPS = nalUnit
-        case .sps: pendingSPS = nalUnit
-        case .pps: pendingPPS = nalUnit
+        case .sps:
+            pendingSPS = nalUnit
+            referenceTracker.noteSequenceParameters(nalUnit)
+        case .pps:
+            pendingPPS = nalUnit
+            referenceTracker.notePictureParameters(nalUnit)
         }
         guard let sps = pendingSPS, let pps = pendingPPS else {
             lock.unlock()
@@ -1251,12 +1392,20 @@ public final class VideoStreamManager: @unchecked Sendable {
         return decoderRef
     }
 
+    /// Must be called with `lock` held.
     private func makeDecoder(
         streamGeneration: UInt64,
         mediaGeneration: UInt64,
-        frameCallback: @escaping FrameCallback
+        firstOrdinal: Int64 = 0,
+        frameCallback: @escaping TimedFrameCallback
     ) -> HEVCDecoder {
-        let orderer = DecodedFrameOrderer(callback: frameCallback)
+        let orderer = DecodedFrameOrderer(
+            callback: { [weak self] pixelBuffer, ssrc, ordinal in
+                let timestamp = self?.takeTimestamp(ordinal: ordinal)
+                frameCallback(pixelBuffer, ssrc, VideoFrameTiming(rtpTimestamp: timestamp))
+            },
+            firstIndex: firstOrdinal)
+        decodedFrameOrderer = orderer
         return HEVCDecoder(
             frameCallback: { [weak self] pixelBuffer, pts, frameTag in
                 guard let result = self?.recordDecoderOutput(
@@ -1264,6 +1413,9 @@ public final class VideoStreamManager: @unchecked Sendable {
                     mediaGeneration: mediaGeneration,
                     presentationTime: pts),
                       result.accepted else {
+                    // Nothing follows for this frame: the frames after it
+                    // must not wait for it.
+                    orderer.skip(pts: pts)
                     return
                 }
                 if result.completedRecovery {
@@ -1276,13 +1428,26 @@ public final class VideoStreamManager: @unchecked Sendable {
                     ssrc: frameTag)
             },
             failureCallback: { [weak self] status, pts, frameTag in
+                orderer.skip(pts: pts)
                 self?.recordDecoderFailure(
                     streamGeneration: streamGeneration,
                     mediaGeneration: mediaGeneration,
                     status: status,
                     presentationTime: pts,
                     ssrc: frameTag)
-            })
+            },
+            noPictureCallback: { pts, _ in
+                // A stand-in, decoded only to be made from, or a frame the
+                // decoder dropped. Waiting for it held every picture after
+                // it for up to a tenth of a second.
+                orderer.skip(pts: pts)
+            },
+            // One tile is the whole picture and is shown as the decoder
+            // made it. Several are bands, and the stitching that makes one
+            // picture of them draws each from the decoder's format itself:
+            // drawing them into BGRA first was a second drawing of every
+            // band, for nothing.
+            deliversDecodedPictures: true)
     }
 
     private func logMultiNALAccessUnitIfNeeded(don: UInt16, count: Int) {
@@ -1349,22 +1514,54 @@ public final class VideoStreamManager: @unchecked Sendable {
     /// ordinal, so buffering a small window restores the DON order without any
     /// private subframe API.
     final class DecodedFrameOrderer: @unchecked Sendable {
+        /// A picture, its band, and the ordinal it was given in.
+        typealias Callback = @Sendable (CVPixelBuffer, UInt32, Int64) -> Void
+
         private let lock = NSLock()
         private var pending: [Int64: (CVPixelBuffer, UInt32)] = [:]
-        private var nextIndex: Int64 = 0
-        private let callback: FrameCallback
+        /// Frames that will give no picture: a stand-in, a frame the decoder
+        /// dropped or failed, one from a stream that has been replaced.
+        private var skipped: Set<Int64> = []
+        private var nextIndex: Int64
+        private let callback: Callback
         private let maxHeld = 6
         private let maxHoldNanos: UInt64 = 100_000_000
         private var gapTimerGeneration: UInt64 = 0
         private var gapTimerScheduled = false
 
-        init(callback: @escaping FrameCallback) {
+        /// - Parameter firstIndex: The ordinal of the first frame this
+        ///   decoder is given. A decoder made again in the middle of a stream
+        ///   starts where the stream is, not at zero.
+        init(callback: @escaping Callback, firstIndex: Int64 = 0) {
             self.callback = callback
+            self.nextIndex = firstIndex
+        }
+
+        /// Says that the frame given this time will give no picture, so the
+        /// pictures after it are not held back waiting for it.
+        func skip(pts: CMTime) {
+            guard pts.isValid else { return }
+            let index = Int64(pts.value) / Int64(HEVCPresentationTimeline.step)
+            var ready: [(CVPixelBuffer, UInt32, Int64)] = []
+
+            lock.lock()
+            guard index >= nextIndex else {
+                lock.unlock()
+                return
+            }
+            skipped.insert(index)
+            drainLocked(allowGapSkip: false, into: &ready)
+            scheduleGapTimerLockedIfNeeded()
+            lock.unlock()
+
+            for (buffer, source, ordinal) in ready {
+                callback(buffer, source, ordinal)
+            }
         }
 
         func submit(pixelBuffer: CVPixelBuffer, pts: CMTime, ssrc: UInt32) {
             let index = Int64(pts.value) / Int64(HEVCPresentationTimeline.step)
-            var ready: [(CVPixelBuffer, UInt32)] = []
+            var ready: [(CVPixelBuffer, UInt32, Int64)] = []
 
             lock.lock()
             if index < nextIndex {
@@ -1376,8 +1573,8 @@ public final class VideoStreamManager: @unchecked Sendable {
             scheduleGapTimerLockedIfNeeded()
             lock.unlock()
 
-            for (buffer, source) in ready {
-                callback(buffer, source)
+            for (buffer, source, ordinal) in ready {
+                callback(buffer, source, ordinal)
             }
         }
 
@@ -1400,7 +1597,7 @@ public final class VideoStreamManager: @unchecked Sendable {
         }
 
         private func expireGap(generation: UInt64) {
-            var ready: [(CVPixelBuffer, UInt32)] = []
+            var ready: [(CVPixelBuffer, UInt32, Int64)] = []
             lock.lock()
             guard gapTimerScheduled, gapTimerGeneration == generation else {
                 lock.unlock()
@@ -1411,21 +1608,24 @@ public final class VideoStreamManager: @unchecked Sendable {
             scheduleGapTimerLockedIfNeeded()
             lock.unlock()
 
-            for (buffer, source) in ready {
-                callback(buffer, source)
+            for (buffer, source, ordinal) in ready {
+                callback(buffer, source, ordinal)
             }
         }
 
         private func drainLocked(
             allowGapSkip: Bool,
-            into ready: inout [(CVPixelBuffer, UInt32)]
+            into ready: inout [(CVPixelBuffer, UInt32, Int64)]
         ) {
             while true {
                 if let frame = pending.removeValue(forKey: nextIndex) {
-                    ready.append(frame)
+                    ready.append((frame.0, frame.1, nextIndex))
+                    nextIndex += 1
+                } else if skipped.remove(nextIndex) != nil {
                     nextIndex += 1
                 } else if allowGapSkip, let smallest = pending.keys.min() {
                     nextIndex = smallest
+                    skipped = skipped.filter { $0 > smallest }
                 } else {
                     break
                 }

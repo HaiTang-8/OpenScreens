@@ -37,6 +37,20 @@ struct LibraryCommands: Commands {
             Link("Report an Issue", destination: AppLinks.issues)
             Divider()
             Link("OpenScreens on GitHub", destination: AppLinks.repository)
+            Divider()
+            // What the app asks of the people who use it, for whoever goes
+            // looking: the library asks by itself, and at most twice.
+            Button("Star OpenScreens on GitHub") {
+                model.support.followedStarLink()
+                NSWorkspace.shared.open(AppLinks.repository)
+            }
+            Menu("Follow \(AppLinks.developerName)") {
+                ForEach(FollowPlace.allCases) { place in
+                    Link(destination: place.url) {
+                        Text(verbatim: place.name)
+                    }
+                }
+            }
         }
     }
 }
@@ -76,6 +90,9 @@ struct SessionCommands: Commands {
                     get: { model.settings.showsStatisticsOverlay },
                     set: { model.settings.showsStatisticsOverlay = $0 }))
                     .keyboardShortcut("i", modifiers: Self.local)
+                Toggle("Always Show Toolbar in Full Screen", isOn: Binding(
+                    get: { model.settings.alwaysShowsToolbarInFullScreen },
+                    set: { model.settings.alwaysShowsToolbarInFullScreen = $0 }))
             }
         }
 
@@ -128,8 +145,10 @@ struct SessionCommands: Commands {
                     ShortcutMenuItems(session: live)
                         .environment(model)
                 }
-                Menu("Mode") {
-                    QualityMenuItems(session: live)
+                if live.computer.remoteProtocol != .rdp {
+                    Menu("Mode") {
+                        QualityMenuItems(session: live)
+                    }
                 }
                 Menu("Display") {
                     DisplayMenuItems(session: live)
@@ -146,7 +165,7 @@ struct SessionCommands: Commands {
         }
     }
 
-    private func scalingButton(_ title: String, _ mode: ScalingMode, key: KeyEquivalent) -> some View {
+    private func scalingButton(_ title: LocalizedStringKey, _ mode: ScalingMode, key: KeyEquivalent) -> some View {
         Button(title) {
             live?.update { $0.scaling = mode }
         }

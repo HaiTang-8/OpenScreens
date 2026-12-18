@@ -195,7 +195,7 @@ final class SSHHandshakeHandler: ChannelInboundHandler {
         // never connected fails through the connect itself, with the reason.
         if phase == .handshaking {
             fail(SSHError.connectionFailed(
-                "The server closed the connection before sign-in finished."))
+                String(localized: "The server closed the connection before sign-in finished.")))
         }
         context.fireChannelInactive()
     }
@@ -207,9 +207,7 @@ final class SSHHandshakeHandler: ChannelInboundHandler {
     private func connectionIsWaiting(because error: NWError) {
         switch error {
         case .posix(.ECONNREFUSED):
-            fail(SSHError.connectionFailed(
-                "The server refused the connection on port \(configuration.port). "
-                    + "Check that SSH (Remote Login) is turned on."))
+            fail(SSHError.connectionFailed(SSHError.refusal(port: configuration.port)))
         case .posix(.ETIMEDOUT):
             // Not a reason, just the timeout arriving by another route.
             break
@@ -264,7 +262,7 @@ extension SSHHandshakeHandler: NIOSSHClientServerAuthenticationDelegate {
         // the public way to the type and the bytes the fingerprint is made of.
         guard let key = SSHHostKey(openSSHPublicKey: String(openSSHPublicKey: hostKey)) else {
             validationCompletePromise.fail(
-                SSHError.connectionFailed("The server's host key could not be read."))
+                SSHError.connectionFailed(String(localized: "The server's host key could not be read.")))
             return
         }
 

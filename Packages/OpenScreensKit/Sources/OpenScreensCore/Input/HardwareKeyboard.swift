@@ -152,6 +152,12 @@ public struct HardwareKeyboard: Sendable {
         public var remoteIsMac: Bool
         /// The server posts a key code as given (see `KeyTransition.keyCode`).
         public var takesKeyCodes: Bool
+        /// Every key with a place goes with its key code, whichever mode:
+        /// a Remote Desktop server is told characters, but a shortcut is
+        /// the key in that place; and a VNC server that types characters
+        /// by key, as KDE's Desktop Sharing does, is given Shift for text
+        /// typed without a keyboard but not for a key pressed on one.
+        public var attachesKeyCodes: Bool
         public var mode: KeyboardInputMode
         /// How modifier keys are named for the remote system.
         public var convention: ModifierConvention
@@ -159,11 +165,13 @@ public struct HardwareKeyboard: Sendable {
         public init(
             remoteIsMac: Bool,
             takesKeyCodes: Bool = false,
+            attachesKeyCodes: Bool = false,
             mode: KeyboardInputMode = .automatic,
             convention: ModifierConvention
         ) {
             self.remoteIsMac = remoteIsMac
             self.takesKeyCodes = takesKeyCodes
+            self.attachesKeyCodes = attachesKeyCodes
             self.mode = mode
             self.convention = convention
         }
@@ -186,9 +194,10 @@ public struct HardwareKeyboard: Sendable {
         self.configuration = configuration
     }
 
-    /// Keys go out by position.
+    /// Keys go out by position: to a Mac that takes key codes, and over
+    /// Remote Desktop, whose server takes keys by their place.
     private var sendsKeyCodes: Bool {
-        configuration.mode == .keystrokes && configuration.remoteIsMac && configuration.takesKeyCodes
+        configuration.mode == .keystrokes && configuration.takesKeyCodes
     }
 
     /// Option is held back until it is known whether it means Alt.
@@ -274,7 +283,7 @@ public struct HardwareKeyboard: Sendable {
     public mutating func keyDown(_ stroke: KeyStroke) -> [KeyTransition] {
         var output: [KeyTransition] = []
         let keysyms = resolve(stroke, into: &output)
-        let keyCode = sendsKeyCodes ? stroke.macKeyCode : nil
+        let keyCode = sendsKeyCodes || configuration.attachesKeyCodes ? stroke.macKeyCode : nil
 
         guard keysyms.count == 1, let keysym = keysyms.first else {
             // Nothing to hold: either a dead key waiting for its letter, or

@@ -16,6 +16,7 @@ Packages/OpenScreensKit/
     RFBTestServer/       A small screen-sharing server for tests and demos
     DemoServer/          `openscreens-demo-server`, which runs it
   Tests/
+Packages/RDP/            The Remote Desktop client
 Vendor/rootshell-vnc/    The protocol engine
 ```
 
@@ -65,6 +66,32 @@ what makes it testable:
   the canvas is passed on as a drag on the Mac's own screen, and the engine
   copies what is dropped. The overlay shows where to drag files for copying
   them back, and each copy as it goes.
+
+**The Remote Desktop client** (`Packages/RDP`) is OpenScreens' own, and
+nothing in it is tied to Apple's systems: it builds and is tested on Linux
+too. Given a byte stream, it negotiates, starts TLS on it, signs in with
+CredSSP and NTLMv2, joins the MCS channels, exchanges capabilities and
+keeps the desktop as a framebuffer, decoding the planar and interleaved
+bitmaps Windows sends. It turns key and pointer events into RDP's input,
+and carries the clipboard and display-control channels.
+
+It reaches the app through the engine. A `TransportSession` can run a
+`ForeignSessionDriver` in place of its own RFB handshake and message loop,
+and `RDPSessionDriver` in Core is one: what changed in the RDP client's
+framebuffer goes up as raw framebuffer rectangles, the pointer as the
+cached alpha cursors a Mac sends, the clipboard as text. So `VNCSession`,
+the canvases, Picture in Picture, the statistics and reconnecting work the
+same over either protocol, and `RemoteSession` only chooses the driver,
+for a computer whose `remoteProtocol` is RDP.
+
+A few things Windows does shape the client. Its self-signed certificate
+may only encrypt a key, not sign one, which BoringSSL holds a server to:
+such a server is reached with RSA key transport, tried when the modern
+suites are refused for it, and remembered. Unicode keys that arrive
+together get one another's character, so they are kept 30 ms apart from
+the keys around them. And a server that is going to end a session says
+why first; the client passes that on, and the engine does not reconnect
+to a session someone ended on purpose.
 
 ## A session, end to end
 
@@ -181,6 +208,14 @@ live in the keychain, behind `SecretStorage`.
 - **Interface tests** launch the iPhone app pointed at a server the test
   runs, and drive it with touches and key presses.
 - **Engine tests** are upstream's, plus those for the local changes.
+- **RDP tests** (`swift test --package-path Packages/RDP`) check NTLM
+  against [MS-NLMP]'s worked example, the planar codec against tiles a
+  Windows 11 server sent and the interleaved one against bitmaps FreeRDP
+  encoded, both as FreeRDP decodes them, and every PDU the client writes
+  or reads.
+  `rdp-probe`, in the same package, connects to a real server from the
+  command line, signs in, runs a script of keys and clipboard and saves
+  the picture.
 - **The compatibility lab** opens sessions to real VNC servers in a
   container and looks inside it at what arrived. It needs Docker and is run
   by hand: [`scripts/compat-lab`](../scripts/compat-lab/README.md).

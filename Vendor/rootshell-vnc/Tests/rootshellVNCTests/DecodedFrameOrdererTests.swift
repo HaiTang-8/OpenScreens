@@ -6,7 +6,7 @@ import XCTest
 final class DecodedFrameOrdererTests: XCTestCase {
     func testOutOfOrderCallbacksAreReleasedInSubmissionOrder() throws {
         let received = LockedSources()
-        let orderer = VideoStreamManager.DecodedFrameOrderer { _, source in
+        let orderer = VideoStreamManager.DecodedFrameOrderer { _, source, _ in
             received.append(source)
         }
         let pixelBuffer = try makePixelBuffer()
@@ -27,7 +27,7 @@ final class DecodedFrameOrdererTests: XCTestCase {
     func testSparseOutputSkipsMissingFrameAfterBoundedHold() throws {
         let deliveredSecond = expectation(description: "newer sparse frame delivered")
         let received = LockedSources()
-        let orderer = VideoStreamManager.DecodedFrameOrderer { _, source in
+        let orderer = VideoStreamManager.DecodedFrameOrderer { _, source, _ in
             received.append(source)
             if source == 2 { deliveredSecond.fulfill() }
         }
@@ -44,6 +44,57 @@ final class DecodedFrameOrdererTests: XCTestCase {
 
         wait(for: [deliveredSecond], timeout: 1)
         XCTAssertEqual(received.values, [0, 2])
+    }
+
+    /// A stand-in is decoded only to be made from, and gives no picture.
+    /// The pictures after it used to wait a tenth of a second for it.
+    func testAFrameThatGivesNoPictureHoldsNothingBack() throws {
+        let received = LockedSources()
+        let orderer = VideoStreamManager.DecodedFrameOrderer { _, source, _ in
+            received.append(source)
+        }
+        let pixelBuffer = try makePixelBuffer()
+
+        orderer.submit(pixelBuffer: pixelBuffer, pts: Self.pts(0), ssrc: 0)
+        orderer.skip(pts: Self.pts(1))
+        orderer.submit(pixelBuffer: pixelBuffer, pts: Self.pts(2), ssrc: 2)
+        XCTAssertEqual(received.values, [0, 2])
+
+        // Told ahead of time, as a stand-in is.
+        orderer.skip(pts: Self.pts(4))
+        orderer.submit(pixelBuffer: pixelBuffer, pts: Self.pts(5), ssrc: 5)
+        XCTAssertEqual(received.values, [0, 2])
+        orderer.submit(pixelBuffer: pixelBuffer, pts: Self.pts(3), ssrc: 3)
+        XCTAssertEqual(received.values, [0, 2, 3, 5])
+
+        // Told twice, by the stand-in and by the decoder, it is still one.
+        orderer.skip(pts: Self.pts(4))
+        orderer.submit(pixelBuffer: pixelBuffer, pts: Self.pts(6), ssrc: 6)
+        XCTAssertEqual(received.values, [0, 2, 3, 5, 6])
+    }
+
+    /// A decoder made again in the middle of a stream starts where the
+    /// stream is, and its first picture is not held back waiting for the
+    /// stream's first.
+    func testADecoderMadeAgainStartsWhereTheStreamIs() throws {
+        let received = LockedSources()
+        let ordinals = LockedSources()
+        let orderer = VideoStreamManager.DecodedFrameOrderer(
+            callback: { _, source, ordinal in
+                received.append(source)
+                ordinals.append(UInt32(ordinal))
+            },
+            firstIndex: 40)
+        let pixelBuffer = try makePixelBuffer()
+
+        orderer.submit(pixelBuffer: pixelBuffer, pts: Self.pts(40), ssrc: 1)
+        orderer.submit(pixelBuffer: pixelBuffer, pts: Self.pts(41), ssrc: 1)
+        XCTAssertEqual(received.values, [1, 1])
+        XCTAssertEqual(ordinals.values, [40, 41])
+    }
+
+    private static func pts(_ ordinal: Int64) -> CMTime {
+        CMTime(value: ordinal * 3_000, timescale: 90_000)
     }
 
     private func makePixelBuffer() throws -> CVPixelBuffer {

@@ -11,20 +11,24 @@ set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
 name=openscreens-compat-lab
-ports=(5901 5902 5903 5904 5905 5906 5907 5908 5911 5912 5921 5922)
+ports=(5901 5902 5903 5904 5905 5906 5907 5908 5911 5912 5921 5922 5931 5932 5941)
 
 up() {
     docker build --quiet --tag "$name" "$here" >/dev/null
-    docker stop "$name" >/dev/null 2>&1 || true
+    # Removed before it is started again: a container stopped is removed
+    # by --rm a moment later, and its name is taken until then.
+    docker rm --force "$name" >/dev/null 2>&1 || true
     local publish=()
     for port in "${ports[@]}"; do
         publish+=(--publish "127.0.0.1:$port:$port")
     done
     docker run --detach --rm --name "$name" "${publish[@]}" "$name" >/dev/null
-    # The last server to come up is the slowest: a Wayland session.
+    # The last servers to come up are the slowest: the Wayland sessions and
+    # KDE's Desktop Sharing.
     for _ in $(seq 60); do
         if docker exec "$name" pgrep -x wayvnc >/dev/null 2>&1 \
-            && [ "$(docker exec "$name" pgrep -c -x wayvnc)" = 2 ]; then
+            && [ "$(docker exec "$name" pgrep -c -x wayvnc)" = 2 ] \
+            && docker exec "$name" pgrep -x krfb >/dev/null 2>&1; then
             sleep 1
             echo "The lab is up: ports ${ports[0]} to ${ports[${#ports[@]}-1]} on 127.0.0.1."
             return

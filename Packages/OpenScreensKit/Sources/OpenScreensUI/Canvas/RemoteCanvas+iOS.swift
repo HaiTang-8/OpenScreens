@@ -30,13 +30,13 @@ public struct RemoteCanvas: UIViewRepresentable {
 public final class RemoteCanvasView: UIView {
     let session: RemoteSession
 
-    /// Standard-mode framebuffer. High Performance video lives in the
-    /// engine's own layers, hosted alongside this one.
     /// Holds everything that is part of the picture, and keeps it to the
     /// part of the screen the picture has: a picture zoomed in, or slid up
     /// from under a keyboard, would otherwise run on under the status bar.
     private let pictureLayer = CALayer()
-    private let imageLayer = CALayer()
+    /// The Standard-mode framebuffer, which the engine draws on a layer of
+    /// its own, as it does High Performance video. Both are hosted here.
+    private var framebufferLayer: CALayer { session.engine.framebufferPresenter.layer }
     /// The pointer, drawn locally so it moves without waiting for the network.
     private let cursorLayer = CALayer()
     private var isTracking = false
@@ -52,6 +52,9 @@ public final class RemoteCanvasView: UIView {
     var isHoveringWithPointer = false
 
     var touchState = TouchState()
+    /// Whether the pinch under way came from a trackpad, without fingers on
+    /// the glass.
+    var trackpadPinchUnderWay = false
     var momentumLink: CADisplayLink?
     var momentum: ScrollMomentum?
     var momentumTimestamp: CFTimeInterval = 0
@@ -60,11 +63,15 @@ public final class RemoteCanvasView: UIView {
 
     // MARK: Keyboard state (shared with the keyboard extension)
 
-    /// Hardware keys that are down and were sent to the remote computer.
-    var pressedKeys: Set<UIKeyboardHIDUsage> = []
+    /// What the hardware keyboard has down on the remote computer.
+    var hardwareKeys = HardwareKeyPresses()
     var showsSoftwareKeyboard = false
     let emptyInputView = UIView(frame: .zero)
     var keyboardAccessory: UIView?
+    // UIKit reports the end frame in screen coordinates. Convert it again
+    // when the canvas moves or is resized rather than keeping stale bounds.
+    private var keyboardEndFrame: CGRect?
+    private var floatingKeyboardFrame = CGRect.null
 
     /// Whether a drag of files from another app is over the picture.
     var isReceivingFileDrag = false
@@ -76,6 +83,12 @@ public final class RemoteCanvasView: UIView {
     /// end. See ``publish(_:)``.
     private var layoutGuard = FlipFlopGuard<SessionChromeLayout>()
 
+    /// Keeps the display refreshing as fast as it can while the picture
+    /// moves. See ``VideoRefreshPacer``.
+    private lazy var videoRefresh = VideoRefreshPacer { [weak self] in
+        self?.session.engine.videoBandRenderer.frameCommitCount ?? 0
+    }
+
     public init(session: RemoteSession) {
         self.session = session
         super.init(frame: .zero)
@@ -83,14 +96,10 @@ public final class RemoteCanvasView: UIView {
         isMultipleTouchEnabled = true
         clipsToBounds = true
 
-        imageLayer.contentsGravity = .resize
-        imageLayer.minificationFilter = .trilinear
-        imageLayer.magnificationFilter = .linear
-        imageLayer.actions = ["contents": NSNull(), "bounds": NSNull(), "position": NSNull()]
         pictureLayer.masksToBounds = true
         pictureLayer.actions = ["bounds": NSNull(), "position": NSNull()]
         layer.addSublayer(pictureLayer)
-        pictureLayer.addSublayer(imageLayer)
+        pictureLayer.addSublayer(session.engine.framebufferPresenter.layer)
         pictureLayer.addSublayer(session.engine.videoBandRenderer.containerLayer)
         pictureLayer.addSublayer(session.engine.secondaryVideoBandRenderer.containerLayer)
 
@@ -124,12 +133,17 @@ public final class RemoteCanvasView: UIView {
             if !isTracking {
                 isTracking = true
                 track(.layout)
-                track(.frame)
                 track(.cursor)
                 track(.focus)
             }
         } else {
             isTracking = false
+            videoRefresh.setActive(false)
+            keyboardEndFrame = nil
+            floatingKeyboardFrame = .null
+            if session.canvasBridge.canvas === self {
+                session.canvasBridge.keyboardInset = 0
+            }
             releaseAllInput()
             stopMomentum()
             stopEdgePan()
@@ -137,7 +151,7 @@ public final class RemoteCanvasView: UIView {
     }
 
     private enum Tracked: Sendable {
-        case layout, frame, cursor, focus
+        case layout, cursor, focus
     }
 
     /// Re-runs one of the update passes whenever something it read changes.
@@ -146,7 +160,6 @@ public final class RemoteCanvasView: UIView {
         withObservationTracking {
             switch subject {
             case .layout: applyLayout()
-            case .frame: applyFrame()
             case .cursor: applyCursor()
             case .focus: applyFocus()
             }
@@ -184,6 +197,8 @@ public final class RemoteCanvasView: UIView {
 
     /// Pushes the view's size and the space to keep clear into the viewport.
     func updateViewportGeometry() {
+        let previousVisibleRect = session.viewport.visibleRect
+        let floatingFrameChanged = updateKeyboardObstruction()
         let scale = displayScale
         if session.viewport.viewSize != bounds.size {
             session.viewport.viewSize = bounds.size
@@ -195,7 +210,18 @@ public final class RemoteCanvasView: UIView {
         // What was given out, which while two layouts are undoing each
         // other is not the one just worked out.
         let layout = session.canvasBridge.chromeLayout ?? chromeLayout()
-        let insets = layout.pictureInsets
+        var insets = layout.pictureInsets
+        if session.canvasBridge.deckIsLaptop {
+            // Set down like a laptop, the half under the fold is the
+            // keyboard's and never the picture's: the desktop is made for
+            // the half above it and all of it is shown there.
+            insets.bottom = max(insets.bottom, session.canvasBridge.deckInset)
+            // And it goes all the way up. With only half the screen left, a
+            // strip kept clear of the sensor housing is too much to give
+            // away, and the housing over the middle of the menu bar is where
+            // a MacBook has its notch.
+            insets.top = 0
+        }
         // The desktop is sized for the screen with nothing covering it. A
         // keyboard or trackpad deck neither resizes the remote desktop,
         // which would be slow and would rearrange the user's windows, nor
@@ -213,6 +239,9 @@ public final class RemoteCanvasView: UIView {
             if cover > 0, hasPlacedPointer {
                 session.viewport.reveal(pointerLocation, margin: 36)
             }
+        }
+        if hasPlacedPointer, floatingFrameChanged || session.viewport.visibleRect != previousVisibleRect {
+            revealPointerFromFloatingKeyboard()
         }
         session.viewDidResize(to: uncovered, displayScale: scale)
     }
@@ -276,12 +305,15 @@ public final class RemoteCanvasView: UIView {
                     y: min(max(0, pointerLocation.y), max(0, pictureSize.height - 1)))
             }
         }
-        if isANewPicture, session.viewport.bottomCover > 0 {
-            // A picture of another size, with part of the view covered:
-            // where the last one had been slid to means nothing for this
-            // one. From its top, then as far as it takes to show the pointer.
-            session.viewport.pan(by: CGSize(width: 0, height: bounds.height * 100))
-            session.viewport.reveal(pointerLocation, margin: 36)
+        if isANewPicture, hasPlacedPointer {
+            if session.viewport.bottomCover > 0 {
+                // A picture of another size starts from its top when the
+                // keyboard or trackpad deck covers the bottom of the view.
+                session.viewport.pan(by: CGSize(width: 0, height: bounds.height * 100))
+                revealPointer()
+            } else if !floatingKeyboardFrame.isNull {
+                revealPointer()
+            }
         }
         let content = session.viewport.contentRect
         let area = session.viewport.usableRect
@@ -295,10 +327,11 @@ public final class RemoteCanvasView: UIView {
         // is placed in the view's own terms, and only cut to the area.
         pictureLayer.bounds = area
         pictureLayer.position = CGPoint(x: area.midX, y: area.midY)
-        imageLayer.isHidden = isVideo
-        imageLayer.contentsScale = scale
-        imageLayer.frame = content
+        framebufferLayer.isHidden = isVideo
+        framebufferLayer.contentsScale = scale
+        framebufferLayer.frame = content
 
+        videoRefresh.setActive(isVideo && window != nil)
         let primary = engine.videoBandRenderer
         let secondary = engine.secondaryVideoBandRenderer
         primary.containerLayer.isHidden = !isVideo
@@ -325,25 +358,6 @@ public final class RemoteCanvasView: UIView {
         positionCursor()
     }
 
-    private func applyFrame() {
-        let engine = session.engine
-        guard let image = engine.currentImage else {
-            if imageLayer.contents != nil, !engine.isHighPerformanceMode {
-                imageLayer.contents = nil
-            }
-            return
-        }
-        var presented = image
-        if let region = engine.presentedFramebufferRegion {
-            let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
-            let crop = region.integral.intersection(bounds)
-            if !crop.isEmpty, crop != bounds, let cropped = image.cropping(to: crop) {
-                presented = cropped
-            }
-        }
-        imageLayer.contents = presented
-    }
-
     // MARK: - Pointer drawing
 
     private var cursorHotspot = CGPoint.zero
@@ -354,11 +368,18 @@ public final class RemoteCanvasView: UIView {
         guard session.isConnected, !session.settings.observeOnly,
               session.engine.activeCursorRendering == .client,
               session.engine.remoteCursorPresence != .hidden else { return false }
+        // On a display of its own nothing touches the picture, and the
+        // pointer is the only way to see where the trackpad has put it.
+        if isOnExternalDisplay { return true }
         // In touch mode the finger is the pointer; drawing one as well only
         // helps when something is hovering or a relative mode is in use.
         return session.settings.touchInput == .trackpad
             || isHoveringWithPointer
             || session.canvasBridge.isDeckVisible
+    }
+
+    private var isOnExternalDisplay: Bool {
+        window?.windowScene?.session.role == .windowExternalDisplayNonInteractive
     }
 
     private func applyCursor() {
@@ -435,6 +456,25 @@ public final class RemoteCanvasView: UIView {
 
     // MARK: - Keyboard frame
 
+    /// Avoid the floating keyboard rather than panning towards an inset
+    /// that would immediately put the pointer under it again.
+    @discardableResult
+    func revealPointer() -> Bool {
+        guard !floatingKeyboardFrame.isNull else {
+            return session.viewport.reveal(pointerLocation, margin: 36)
+        }
+        let viewport = session.viewport
+        if !viewport.visibleRect.contains(viewport.viewPoint(for: pointerLocation)) {
+            session.viewport.reveal(pointerLocation, margin: 36)
+        }
+        revealPointerFromFloatingKeyboard()
+        return session.viewport.offset != viewport.offset
+    }
+
+    private func revealPointerFromFloatingKeyboard() {
+        session.viewport.reveal(pointerLocation, from: floatingKeyboardFrame, margin: 12)
+    }
+
     /// Tracks how much of the view the on-screen keyboard covers, so the
     /// picture can move out from under it.
     private func observeKeyboardFrame() {
@@ -451,51 +491,145 @@ public final class RemoteCanvasView: UIView {
     }
 
     @objc private func keyboardFrameWillChange(_ notification: Notification) {
-        guard let window,
+        guard let window, isFirstResponder,
               let frame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
-        // The frame is in screen coordinates; a floating or undocked keyboard
-        // does not reach the bottom edge and should not push the picture.
-        let local = convert(frame, from: window.screen.coordinateSpace)
-        let isDocked = local.maxY >= bounds.maxY - 1 && local.width >= bounds.width - 1
-        let covered = isDocked ? max(0, bounds.maxY - local.minY) : 0
-        setKeyboardInset(covered, notification: notification)
+        if let screen = notification.object as? UIScreen, screen !== window.screen { return }
+        setKeyboardEndFrame(frame, notification: notification)
     }
 
     @objc private func keyboardWillHide(_ notification: Notification) {
-        setKeyboardInset(0, notification: notification)
+        if let screen = notification.object as? UIScreen, screen !== window?.screen { return }
+        setKeyboardEndFrame(nil, notification: notification)
     }
 
-    private func setKeyboardInset(_ inset: CGFloat, notification: Notification) {
-        guard session.canvasBridge.keyboardInset != inset else { return }
+    private func setKeyboardEndFrame(_ frame: CGRect?, notification: Notification) {
+        guard keyboardEndFrame != frame else { return }
+        keyboardEndFrame = frame
         let duration = notification.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double ?? 0.25
-        session.canvasBridge.keyboardInset = inset
         UIView.animate(withDuration: duration) {
             self.updateViewportGeometry()
             self.layoutIfNeeded()
         }
     }
 
+    private func updateKeyboardObstruction() -> Bool {
+        let localFrame: CGRect?
+        if let window, let keyboardEndFrame {
+            localFrame = convert(keyboardEndFrame, from: window.screen.coordinateSpace)
+        } else {
+            localFrame = nil
+        }
+        let obstruction = KeyboardObstruction(frame: localFrame, in: bounds)
+        if session.canvasBridge.keyboardInset != obstruction.bottomInset {
+            session.canvasBridge.keyboardInset = obstruction.bottomInset
+        }
+
+        let floating = obstruction.floatingFrame
+        guard floating != floatingKeyboardFrame else { return false }
+        floatingKeyboardFrame = floating
+        return true
+    }
+
     // MARK: - Foldables
 
-    /// On a foldable held half open, the lower half of the screen becomes a
-    /// trackpad deck and the picture moves to the upper half.
+    /// How a foldable is held decides what the lower part of the screen is
+    /// for, and moves the picture out of the way of it.
     private func installHingeObserver() {
         guard #available(iOS 27.1, *) else { return }
         let interaction = UIHingeInteraction { [weak self] _, update in
-            guard let self else { return }
+            // How the phone is folded says nothing about a desktop drawn on
+            // a display of its own.
+            guard let self, !self.isOnExternalDisplay else { return }
             let bridge = self.session.canvasBridge
-            let isHalfOpen = update.hinge.map {
+            let hinge = update.hinge
+            let isClosed = hinge?.status == .closed
+            let isHalfOpen = hinge.map {
                 HingePosture.isLaptopLike(
                     isPartiallyOpen: $0.status == .partiallyOpen, angle: $0.angle,
                     wasLaptopLike: bridge.hingeIsPartiallyOpen)
             } ?? false
+            // The first report says how the device is held, even when that
+            // is open; no report, or none any more, says nothing.
+            let posture = hinge.map { _ in
+                DevicePosture.resolve(hingeIsClosed: isClosed, hingeIsLaptopLike: isHalfOpen)
+            }
+            bridge.hingePosture = posture
+            self.session.devicePostureChanged(to: posture)
             // A hinge reports every small movement of a device held in the
             // hand. Only a change of posture is anything to act on.
-            guard bridge.hingeIsPartiallyOpen != isHalfOpen else { return }
+            guard bridge.hingeIsPartiallyOpen != isHalfOpen
+                || bridge.hingeIsClosed != isClosed else { return }
             bridge.hingeIsPartiallyOpen = isHalfOpen
+            bridge.hingeIsClosed = isClosed
             self.setNeedsLayout()
         }
         addInteraction(interaction)
+    }
+}
+
+/// Asks a ProMotion display to refresh at its fastest while the remote
+/// picture is moving, and lets it slow down again when the picture stands
+/// still.
+///
+/// High Performance pictures go to the screen through a sample-buffer layer,
+/// which tells the system nothing about how often they come. Left to itself
+/// the display may refresh at 60 Hz or less, where a Mac's 50 or 60 pictures
+/// a second land unevenly. At 120 Hz each lands within 8 ms of its time.
+final class VideoRefreshPacer: NSObject {
+    private let commits: () -> UInt64
+    private var link: CADisplayLink?
+    private var lastCount: UInt64 = 0
+    private var stillTicks = 0
+    private var isFast = false
+
+    /// Refreshes without a new picture before the display may slow down:
+    /// half a second at 120 Hz.
+    private static let stillTicksBeforeSlowing = 60
+
+    init(commits: @escaping () -> UInt64) {
+        self.commits = commits
+    }
+
+    func setActive(_ active: Bool) {
+        if active {
+            guard link == nil else { return }
+            let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
+            lastCount = commits()
+            stillTicks = 0
+            isFast = false
+            apply(fast: true, to: link)
+            link.add(to: .main, forMode: .common)
+            self.link = link
+        } else {
+            link?.invalidate()
+            link = nil
+        }
+    }
+
+    @objc private func tick(_ link: CADisplayLink) {
+        let count = commits()
+        if count != lastCount {
+            lastCount = count
+            stillTicks = 0
+            if !isFast { apply(fast: true, to: link) }
+        } else {
+            stillTicks += 1
+            if isFast, stillTicks > Self.stillTicksBeforeSlowing {
+                apply(fast: false, to: link)
+            }
+        }
+    }
+
+    private func apply(fast: Bool, to link: CADisplayLink) {
+        isFast = fast
+        link.preferredFrameRateRange = fast
+            ? CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+            // Still looked at ten times a second, to notice the next picture.
+            : CAFrameRateRange(minimum: 10, maximum: 30, preferred: 10)
+    }
+
+    isolated deinit {
+        link?.invalidate()
     }
 }
 
@@ -512,6 +646,11 @@ public final class CanvasBridge {
     public var deckInset: CGFloat = 0
     /// Height at the bottom of the canvas that the picture should stay above.
     public var bottomObstruction: CGFloat { max(keyboardInset, deckInset) }
+    /// Whether the deck has the lower half of the screen to itself, as the
+    /// keyboard and trackpad of a laptop. The desktop is then made for the
+    /// half above it, the way a laptop's screen is all above its keyboard,
+    /// rather than for the whole screen with the deck over the bottom of it.
+    public var deckIsLaptop = false
     /// Whether the on-screen keyboard is up.
     public internal(set) var isKeyboardVisible = false
     /// Whether a hardware keyboard is attached.
@@ -519,6 +658,13 @@ public final class CanvasBridge {
     /// Whether a foldable device is being held half open like a laptop,
     /// with one half of the screen flat and the other standing.
     public internal(set) var hingeIsPartiallyOpen = false
+    /// Whether a foldable device is shut, with the session on the screen
+    /// outside.
+    public internal(set) var hingeIsClosed = false
+    /// How the phone is held, as its hinge last said, or nil where it has
+    /// said nothing. A session on a display of its own is not told, and
+    /// is told again from this when the desktop comes back to the phone.
+    public internal(set) var hingePosture: DevicePosture?
     /// Where the picture and the controls go on the screen the canvas is
     /// on. Nil until the canvas has been laid out.
     public internal(set) var chromeLayout: SessionChromeLayout?
@@ -564,12 +710,46 @@ public final class CanvasBridge {
         canvas?.clickAtPointer(button)
     }
 
-    public func deckScrolled(by delta: CGSize, phase: AppleScrollEvent.Phase) {
-        canvas?.scrollAtPointer(by: delta, phase: phase)
+    public func deckScrolled(
+        by delta: CGSize, phase: AppleScrollEvent.Phase, releaseVelocity: CGSize = .zero
+    ) {
+        canvas?.scrollAtPointer(by: delta, phase: phase, releaseVelocity: releaseVelocity)
     }
 
     public func deckDrag(began: Bool) {
         canvas?.setDragAtPointer(began)
+    }
+
+    /// A scroll from a trackpad surface, in the surface's own phases.
+    public func deckScrolled(by delta: CGSize, phase: TrackpadPhase, releaseVelocity: CGSize) {
+        let scrollPhase: AppleScrollEvent.Phase = switch phase {
+        case .began: .began
+        case .changed: .changed
+        case .ended: .ended
+        case .cancelled: .cancelled
+        }
+        canvas?.scrollAtPointer(by: delta, phase: scrollPhase, releaseVelocity: releaseVelocity)
+    }
+
+    /// Two fingers pinching on a trackpad surface: a Mac's pinch to zoom.
+    public func deckMagnified(by delta: CGFloat, phase: TrackpadPhase) {
+        canvas?.magnifyAtPointer(by: delta, phase: phase)
+    }
+
+    /// Two fingers turning on a trackpad surface.
+    public func deckRotated(by degrees: CGFloat, phase: TrackpadPhase) {
+        canvas?.rotateAtPointer(by: degrees, phase: phase)
+    }
+
+    /// Three fingers tapped on a trackpad surface.
+    public func deckLookUp() {
+        canvas?.lookUpAtPointer()
+    }
+
+    /// Three or four fingers swiping on a trackpad surface.
+    public func deckSwiped(fingers: Int, translation: CGSize, phase: TrackpadPhase, axis: TrackpadSwipeAxis) {
+        noteWorkOnRemoteScreen()
+        canvas?.swipeOnMac(fingers: fingers, translation: translation, phase: phase, axis: axis)
     }
 }
 #endif

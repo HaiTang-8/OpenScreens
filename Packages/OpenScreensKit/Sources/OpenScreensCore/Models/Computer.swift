@@ -15,6 +15,8 @@ public struct Computer: Identifiable, Codable, Hashable, Sendable {
     /// VeNCrypt Plain). `nil` for password-only VNC servers.
     public var username: String?
     public var kind: ComputerKind
+    /// How the screen is shared: VNC, or Remote Desktop.
+    public var remoteProtocol: ScreenSharingProtocol
     public var groupID: UUID?
     public var isFavorite: Bool
     public var tags: [String]
@@ -35,6 +37,15 @@ public struct Computer: Identifiable, Codable, Hashable, Sendable {
     /// Position in manually ordered lists.
     public var sortIndex: Int
 
+    /// Tags as they are typed into one field: separated by commas, the
+    /// full-width and enumeration commas of Chinese and Japanese included,
+    /// with the space around each taken off and empty ones left out.
+    public static func tags(from text: String) -> [String] {
+        text.split(whereSeparator: { $0 == "," || $0 == "\u{FF0C}" || $0 == "\u{3001}" })
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+    }
+
     public init(
         id: UUID = UUID(),
         name: String,
@@ -42,6 +53,7 @@ public struct Computer: Identifiable, Codable, Hashable, Sendable {
         port: Int = Computer.defaultPort,
         username: String? = nil,
         kind: ComputerKind = .mac,
+        remoteProtocol: ScreenSharingProtocol = .vnc,
         groupID: UUID? = nil,
         isFavorite: Bool = false,
         tags: [String] = [],
@@ -63,6 +75,7 @@ public struct Computer: Identifiable, Codable, Hashable, Sendable {
         self.port = port
         self.username = username
         self.kind = kind
+        self.remoteProtocol = remoteProtocol
         self.groupID = groupID
         self.isFavorite = isFavorite
         self.tags = tags
@@ -88,9 +101,15 @@ public struct Computer: Identifiable, Codable, Hashable, Sendable {
         return trimmed.isEmpty ? host : trimmed
     }
 
-    /// `host` with the port appended when it is not the default.
+    /// Whether signing in takes an account and not just a password: a
+    /// Mac's Screen Sharing, and Windows, always do.
+    public var signsInWithAccount: Bool {
+        kind.isApple || remoteProtocol == .rdp
+    }
+
+    /// `host` with the port appended when it is not the protocol's own.
     public var displayAddress: String {
-        guard port != Computer.defaultPort else { return host }
+        guard port != remoteProtocol.defaultPort else { return host }
         return host.contains(":") ? "[\(host)]:\(port)" : "\(host):\(port)"
     }
 
@@ -104,6 +123,7 @@ public struct Computer: Identifiable, Codable, Hashable, Sendable {
         port = try c.decodeIfPresent(Int.self, forKey: .port) ?? Computer.defaultPort
         username = try c.decodeIfPresent(String.self, forKey: .username)
         kind = try c.decodeIfPresent(ComputerKind.self, forKey: .kind) ?? .mac
+        remoteProtocol = try c.decodeIfPresent(ScreenSharingProtocol.self, forKey: .remoteProtocol) ?? .vnc
         groupID = try c.decodeIfPresent(UUID.self, forKey: .groupID)
         isFavorite = try c.decodeIfPresent(Bool.self, forKey: .isFavorite) ?? false
         tags = try c.decodeIfPresent([String].self, forKey: .tags) ?? []
@@ -122,6 +142,40 @@ public struct Computer: Identifiable, Codable, Hashable, Sendable {
         lastConnectedAt = try c.decodeDate(forKey: .lastConnectedAt)
         connectionsClearedAt = try c.decodeDate(forKey: .connectionsClearedAt)
         sortIndex = Computer.clampedSortIndex(try c.decodeIfPresent(Int.self, forKey: .sortIndex) ?? 0)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, host, port, username, kind, remoteProtocol, groupID, isFavorite, tags, tint
+        case notes, settings, ssh, macAddress, origin, createdAt, modifiedAt, lastConnectedAt
+        case connectionsClearedAt, sortIndex
+    }
+
+    /// Written as before, with the protocol only when it is not VNC: a
+    /// computer that has not changed reads back the same to a version that
+    /// does not know the field, and its record is the same bytes as before.
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(name, forKey: .name)
+        try c.encode(host, forKey: .host)
+        try c.encode(port, forKey: .port)
+        try c.encodeIfPresent(username, forKey: .username)
+        try c.encode(kind, forKey: .kind)
+        if remoteProtocol != .vnc { try c.encode(remoteProtocol, forKey: .remoteProtocol) }
+        try c.encodeIfPresent(groupID, forKey: .groupID)
+        try c.encode(isFavorite, forKey: .isFavorite)
+        try c.encode(tags, forKey: .tags)
+        try c.encode(tint, forKey: .tint)
+        try c.encode(notes, forKey: .notes)
+        try c.encode(settings, forKey: .settings)
+        try c.encode(ssh, forKey: .ssh)
+        try c.encodeIfPresent(macAddress, forKey: .macAddress)
+        try c.encode(origin, forKey: .origin)
+        try c.encode(createdAt, forKey: .createdAt)
+        try c.encode(modifiedAt, forKey: .modifiedAt)
+        try c.encodeIfPresent(lastConnectedAt, forKey: .lastConnectedAt)
+        try c.encodeIfPresent(connectionsClearedAt, forKey: .connectionsClearedAt)
+        try c.encode(sortIndex, forKey: .sortIndex)
     }
 
     /// Keeps a position within a range that arithmetic on it cannot leave.
@@ -164,7 +218,7 @@ public enum ComputerKind: String, Codable, CaseIterable, Identifiable, Sendable 
         case .windows: "Windows PC"
         case .linux: "Linux"
         case .raspberryPi: "Raspberry Pi"
-        case .other: "Other"
+        case .other: String(localized: "Other")
         }
     }
 
@@ -188,6 +242,41 @@ public enum ComputerKind: String, Codable, CaseIterable, Identifiable, Sendable 
     }
 }
 
+/// How a computer's screen is shared.
+public enum ScreenSharingProtocol: String, Codable, CaseIterable, Identifiable, Sendable {
+    /// VNC: Screen Sharing on a Mac, a VNC server anywhere else.
+    case vnc
+    /// Remote Desktop, built into Windows and offered by Linux desktops.
+    case rdp
+
+    public var id: Self { self }
+
+    public var title: String {
+        switch self {
+        case .vnc: "VNC"
+        case .rdp: String(localized: "Remote Desktop (RDP)")
+        }
+    }
+
+    public var defaultPort: Int {
+        switch self {
+        case .vnc: Computer.defaultPort
+        case .rdp: 3389
+        }
+    }
+
+    /// The protocol a new computer of this kind is set up with: Remote
+    /// Desktop for Windows, which has it built in, and VNC for the rest.
+    public static func suggested(for kind: ComputerKind) -> ScreenSharingProtocol {
+        kind == .windows ? .rdp : .vnc
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = ScreenSharingProtocol(rawValue: raw) ?? .vnc
+    }
+}
+
 /// Accent colour shown on a computer's card.
 public enum ComputerTint: String, Codable, CaseIterable, Identifiable, Sendable {
     case automatic, blue, purple, pink, red, orange, yellow, green, teal, graphite
@@ -196,8 +285,16 @@ public enum ComputerTint: String, Codable, CaseIterable, Identifiable, Sendable 
 
     public var title: String {
         switch self {
-        case .automatic: "Automatic"
-        default: rawValue.capitalized
+        case .automatic: String(localized: "Automatic")
+        case .blue: String(localized: "Blue")
+        case .purple: String(localized: "Purple")
+        case .pink: String(localized: "Pink")
+        case .red: String(localized: "Red")
+        case .orange: String(localized: "Orange")
+        case .yellow: String(localized: "Yellow")
+        case .green: String(localized: "Green")
+        case .teal: String(localized: "Teal")
+        case .graphite: String(localized: "Graphite")
         }
     }
 

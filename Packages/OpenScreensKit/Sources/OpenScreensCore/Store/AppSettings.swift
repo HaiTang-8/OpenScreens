@@ -39,6 +39,13 @@ public final class AppSettings {
         didSet { defaults.set(showsStatisticsOverlay, forKey: Key.showsStatistics) }
     }
 
+    /// Keep a session window's title and toolbar on screen in full screen.
+    /// Off, they slide away with the menu bar and come back when the pointer
+    /// goes to the top of the screen, so the remote screen has all of it.
+    public var alwaysShowsToolbarInFullScreen: Bool {
+        didSet { defaults.set(alwaysShowsToolbarInFullScreen, forKey: Key.alwaysShowsToolbarInFullScreen) }
+    }
+
     /// Keep this device awake while a session is open.
     public var keepsDisplayAwake: Bool {
         didSet { defaults.set(keepsDisplayAwake, forKey: Key.keepsAwake) }
@@ -113,6 +120,13 @@ public final class AppSettings {
         didSet { defaults.set(lastSeenVersion, forKey: Key.lastSeenVersion) }
     }
 
+    /// Where the app's asking for a star stands. Not a preference either:
+    /// resetting the settings leaves it, so that a question that was
+    /// answered is not asked again.
+    public var supportPrompt: SupportPrompt {
+        didSet { writeCodable(supportPrompt, Key.supportPrompt) }
+    }
+
     // MARK: Storage
 
     @ObservationIgnored private let defaults: UserDefaults
@@ -125,6 +139,7 @@ public final class AppSettings {
         showsNearbyComputers = defaults.object(forKey: Key.showsNearby) as? Bool ?? true
         savesSessionPreviews = defaults.object(forKey: Key.savesPreviews) as? Bool ?? true
         showsStatisticsOverlay = defaults.bool(forKey: Key.showsStatistics)
+        alwaysShowsToolbarInFullScreen = defaults.bool(forKey: Key.alwaysShowsToolbarInFullScreen)
         keepsDisplayAwake = defaults.object(forKey: Key.keepsAwake) as? Bool ?? true
         confirmsDisconnect = defaults.bool(forKey: Key.confirmsDisconnect)
         hapticFeedback = defaults.object(forKey: Key.haptics) as? Bool ?? true
@@ -140,6 +155,7 @@ public final class AppSettings {
         tailnet = defaults.string(forKey: Key.tailnet) ?? "-"
         hidesOfflineTailscaleDevices = defaults.bool(forKey: Key.hidesOfflineTailscale)
         lastSeenVersion = defaults.string(forKey: Key.lastSeenVersion)
+        supportPrompt = Self.readCodable(defaults, Key.supportPrompt) ?? SupportPrompt()
     }
 
     /// Restores every preference to its default value.
@@ -154,6 +170,7 @@ public final class AppSettings {
         showsNearbyComputers = fresh.showsNearbyComputers
         savesSessionPreviews = fresh.savesSessionPreviews
         showsStatisticsOverlay = fresh.showsStatisticsOverlay
+        alwaysShowsToolbarInFullScreen = fresh.alwaysShowsToolbarInFullScreen
         keepsDisplayAwake = fresh.keepsDisplayAwake
         confirmsDisconnect = fresh.confirmsDisconnect
         hapticFeedback = fresh.hapticFeedback
@@ -184,6 +201,7 @@ public final class AppSettings {
         static let showsNearby = "showsNearbyComputers"
         static let savesPreviews = "savesSessionPreviews"
         static let showsStatistics = "showsStatisticsOverlay"
+        static let alwaysShowsToolbarInFullScreen = "alwaysShowsToolbarInFullScreen"
         static let keepsAwake = "keepsDisplayAwake"
         static let confirmsDisconnect = "confirmsDisconnect"
         static let haptics = "hapticFeedback"
@@ -199,10 +217,12 @@ public final class AppSettings {
         static let hidesOfflineTailscale = "hidesOfflineTailscaleDevices"
         /// Left out of `all`: see ``AppSettings/lastSeenVersion``.
         static let lastSeenVersion = "lastSeenVersion"
+        /// Left out of `all`: see ``AppSettings/supportPrompt``.
+        static let supportPrompt = "supportPrompt"
 
         static let all = [
             defaultConnection, libraryLayout, librarySort, showsNearby, savesPreviews,
-            showsStatistics, keepsAwake, confirmsDisconnect, haptics, toolbarItems,
+            showsStatistics, alwaysShowsToolbarInFullScreen, keepsAwake, confirmsDisconnect, haptics, toolbarItems,
             customShortcuts, requiresAuthentication, syncsWithICloud, tailscaleEnabled,
             tailnet, hidesOfflineTailscale, menuBarItem, controlsEdge, keepsControlsVisible,
         ]
@@ -224,8 +244,8 @@ public enum LibraryLayout: String, CaseIterable, Identifiable, Sendable {
 
     public var title: String {
         switch self {
-        case .grid: "Grid"
-        case .list: "List"
+        case .grid: String(localized: "Grid")
+        case .list: String(localized: "List")
         }
     }
 
@@ -247,10 +267,10 @@ public enum LibrarySort: String, CaseIterable, Identifiable, Sendable {
 
     public var title: String {
         switch self {
-        case .manual: "Manual"
-        case .name: "Name"
-        case .lastConnected: "Last Connected"
-        case .kind: "Kind"
+        case .manual: String(localized: "Manual")
+        case .name: String(localized: "Name")
+        case .lastConnected: String(localized: "Last Connected")
+        case .kind: String(localized: "Kind")
         }
     }
 
@@ -306,22 +326,22 @@ public enum ToolbarItemKind: String, CaseIterable, Identifiable, Codable, Sendab
 
     public var title: String {
         switch self {
-        case .keyboard: "Keyboard"
-        case .modifiers: "Modifier Keys"
-        case .shortcuts: "Shortcuts"
-        case .inputMode: "Pointer Mode"
-        case .clipboard: "Clipboard"
-        case .displays: "Displays"
-        case .scaling: "Scaling"
-        case .quality: "Quality"
-        case .curtain: "Curtain Mode"
-        case .audio: "Sound"
-        case .screenshot: "Screenshot"
-        case .files: "File Transfer"
-        case .typePassword: "Type Password"
-        case .dictation: "Dictation"
-        case .statistics: "Statistics"
-        case .fullScreen: "Full Screen"
+        case .keyboard: String(localized: "Keyboard")
+        case .modifiers: String(localized: "Modifier Keys")
+        case .shortcuts: String(localized: "Shortcuts")
+        case .inputMode: String(localized: "Pointer Mode")
+        case .clipboard: String(localized: "Clipboard")
+        case .displays: String(localized: "Displays")
+        case .scaling: String(localized: "Scaling")
+        case .quality: String(localized: "Quality")
+        case .curtain: String(localized: "Curtain Mode")
+        case .audio: String(localized: "Sound")
+        case .screenshot: String(localized: "Screenshot")
+        case .files: String(localized: "File Transfer")
+        case .typePassword: String(localized: "Type Password")
+        case .dictation: String(localized: "Dictation")
+        case .statistics: String(localized: "Statistics")
+        case .fullScreen: String(localized: "Full Screen")
         }
     }
 

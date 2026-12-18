@@ -14,6 +14,9 @@
 #   5921  wayvnc     no sign-in
 #   5922  wayvnc     as Raspberry Pi OS sets it up: TLS or RSA-AES, user name
 #                    and password
+#   5931  TurboVNC   VNC password
+#   5932  TurboVNC   TLS with a self-signed certificate, VNC password
+#   5941  krfb       KDE's Desktop Sharing, unattended access with a password
 #
 # The password is "secret12"; the user is "demo" with "demo-secret".
 set -u
@@ -122,6 +125,65 @@ rsa_private_key_file=$LAB/rsa-key.pem
 CONF
 wayland open 5921 "$LAB/wayvnc-open.conf"
 wayland pi 5922 "$LAB/wayvnc-pi.conf"
+
+# TurboVNC has an Xvnc of its own.
+turbo() {
+    local number=$1; shift
+    /opt/TurboVNC/bin/Xvnc ":$number" -rfbport "$((5900 + number))" -geometry 1280x800 \
+        -depth 24 -alwaysshared -desktop "TurboVNC $number" -fp /usr/share/fonts/X11/misc/ \
+        "$@" > "$LAB/turbo-$number.log" 2>&1 &
+    desktop ":$number"
+}
+
+turbo 31 -securitytypes VNC -rfbauth "$LAB/passwd"
+turbo 32 -securitytypes X509Vnc -rfbauth "$LAB/passwd" \
+    -x509cert "$LAB/tls-cert.pem" -x509key "$LAB/tls-key.pem"
+
+# KDE obscures a password it keeps in a settings file: each character past
+# "!" becomes 0x1001F less it.
+kde_obscure() (
+    export LC_ALL=C.UTF-8
+    text=$1
+    for ((i = 0; i < ${#text}; i++)); do
+        printf -v code '%d' "'${text:i:1}"
+        if ((code > 0x21)); then
+            printf "\\u$(printf '%04x' $((0x1001F - code)))"
+        else
+            printf '%s' "${text:i:1}"
+        fi
+    done
+)
+
+# KDE's Desktop Sharing, krfb, shares the X desktop it runs on, as on a
+# Plasma desktop on X11: here a virtual one. It is set up as its window sets
+# it up for "Allow unattended access" with a password, which is kept in its
+# settings file instead of KWallet.
+kde() {
+    local number=$1 port=$2
+    local home="$LAB/kde-$number"
+    mkdir -p "$home/.config"
+    Xvfb ":$number" -screen 0 1280x800x24 -noreset > "$LAB/xvfb-$number.log" 2>&1 &
+    desktop ":$number"
+    cat > "$home/.config/krfbrc" <<CONF
+[Security]
+allowDesktopControl=true
+allowUnattendedAccess=true
+noWallet=true
+unattendedPassword=$(kde_obscure secret12)
+
+[TCP]
+port=$port
+useDefaultPort=false
+publishService=false
+CONF
+    (
+        export HOME=$home DISPLAY=":$number" LANG=C.UTF-8
+        for _ in $(seq 50); do xdpyinfo >/dev/null 2>&1 && break; sleep 0.1; done
+        exec dbus-run-session -- krfb --nodialog
+    ) > "$LAB/krfb-$number.log" 2>&1 &
+}
+
+kde 41 5941
 
 echo "compat-lab: servers started"
 exec sleep infinity

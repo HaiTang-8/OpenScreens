@@ -26,9 +26,9 @@ public struct RemoteCanvas: NSViewRepresentable {
 public final class RemoteCanvasView: NSView {
     private let session: RemoteSession
 
-    /// Standard-mode framebuffer. High Performance video lives in the
-    /// engine's own layers, which are hosted alongside this one.
-    private let imageLayer = CALayer()
+    /// The Standard-mode framebuffer, which the engine draws on a layer of
+    /// its own, as it does High Performance video. Both are hosted here.
+    private var framebufferLayer: CALayer { session.engine.framebufferPresenter.layer }
 
     private var isTracking = false
     private var trackingArea: NSTrackingArea?
@@ -59,11 +59,7 @@ public final class RemoteCanvasView: NSView {
         layer = root
         wantsLayer = true
 
-        imageLayer.contentsGravity = .resize
-        imageLayer.minificationFilter = .trilinear
-        imageLayer.magnificationFilter = .linear
-        imageLayer.actions = ["contents": NSNull(), "bounds": NSNull(), "position": NSNull()]
-        root.addSublayer(imageLayer)
+        root.addSublayer(session.engine.framebufferPresenter.layer)
         root.addSublayer(session.engine.videoBandRenderer.containerLayer)
         root.addSublayer(session.engine.secondaryVideoBandRenderer.containerLayer)
 
@@ -90,16 +86,28 @@ public final class RemoteCanvasView: NSView {
             if !isTracking {
                 isTracking = true
                 track(.layout)
-                track(.frame)
                 track(.cursor)
                 track(.focus)
+                track(.systemHotKeys)
             }
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(windowDidBecomeKey),
+                name: NSWindow.didBecomeKeyNotification, object: window)
             NotificationCenter.default.addObserver(
                 self, selector: #selector(windowDidResignKey),
                 name: NSWindow.didResignKeyNotification, object: window)
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(applicationDidChangeActivation),
+                name: NSApplication.didBecomeActiveNotification, object: nil)
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(applicationDidChangeActivation),
+                name: NSApplication.didResignActiveNotification, object: nil)
+            session.clipboard.setHostWindowActive(window?.isKeyWindow ?? true)
         } else {
             isTracking = false
             NotificationCenter.default.removeObserver(self)
+            SystemHotKeys.giveBack(from: self)
+            session.clipboard.setHostWindowActive(false)
             releaseAllInput()
             stopEdgePan()
         }
@@ -110,11 +118,35 @@ public final class RemoteCanvasView: NSView {
         needsLayout = true
     }
 
+    @objc private func windowDidBecomeKey() {
+        session.clipboard.setHostWindowActive(true)
+        updateSystemHotKeys()
+    }
+
     @objc private func windowDidResignKey() {
+        SystemHotKeys.giveBack(from: self)
+        session.clipboard.setHostWindowActive(false)
         releaseAllInput()
     }
 
+    @objc private func applicationDidChangeActivation() {
+        updateSystemHotKeys()
+    }
+
+    public override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            // The window makes this view its first responder only once this
+            // has returned.
+            DispatchQueue.main.async { [weak self] in
+                self?.updateSystemHotKeys()
+            }
+        }
+        return accepted
+    }
+
     public override func resignFirstResponder() -> Bool {
+        SystemHotKeys.giveBack(from: self)
         releaseAllInput()
         return super.resignFirstResponder()
     }
@@ -122,7 +154,7 @@ public final class RemoteCanvasView: NSView {
     // MARK: - Observation
 
     private enum Tracked: Sendable {
-        case layout, frame, cursor, focus
+        case layout, cursor, focus, systemHotKeys
     }
 
     /// Re-runs one of the update passes whenever something it read changes.
@@ -131,9 +163,9 @@ public final class RemoteCanvasView: NSView {
         withObservationTracking {
             switch subject {
             case .layout: applyLayout()
-            case .frame: applyFrame()
             case .cursor: applyCursor()
             case .focus: applyFocus()
+            case .systemHotKeys: updateSystemHotKeys()
             }
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
@@ -191,9 +223,9 @@ public final class RemoteCanvasView: NSView {
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        imageLayer.isHidden = isVideo
-        imageLayer.contentsScale = scale
-        imageLayer.frame = layerRect(content)
+        framebufferLayer.isHidden = isVideo
+        framebufferLayer.contentsScale = scale
+        framebufferLayer.frame = layerRect(content)
 
         let primary = engine.videoBandRenderer
         let secondary = engine.secondaryVideoBandRenderer
@@ -221,25 +253,6 @@ public final class RemoteCanvasView: NSView {
         CATransaction.commit()
 
         window?.invalidateCursorRects(for: self)
-    }
-
-    private func applyFrame() {
-        let engine = session.engine
-        guard let image = engine.currentImage else {
-            if imageLayer.contents != nil, !engine.isHighPerformanceMode {
-                imageLayer.contents = nil
-            }
-            return
-        }
-        var presented = image
-        if let region = engine.presentedFramebufferRegion {
-            let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
-            let crop = region.integral.intersection(bounds)
-            if !crop.isEmpty, crop != bounds, let cropped = image.cropping(to: crop) {
-                presented = cropped
-            }
-        }
-        imageLayer.contents = presented
     }
 
     // MARK: - Cursor
@@ -352,11 +365,19 @@ public final class RemoteCanvasView: NSView {
     }
 
     public override func mouseMoved(with event: NSEvent) {
+        if session.settings.captureSystemHotKeys {
+            updateSystemHotKeys()
+        }
         guard bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
         sendPointer(event)
     }
 
+    public override func mouseEntered(with event: NSEvent) {
+        updateSystemHotKeys()
+    }
+
     public override func mouseExited(with event: NSEvent) {
+        updateSystemHotKeys()
         stopEdgePan()
     }
 
@@ -382,11 +403,27 @@ public final class RemoteCanvasView: NSView {
     public override func scrollWheel(with event: NSEvent) {
         guard let point = remotePoint(event) else { return }
         guard event.hasPreciseScrollingDeltas else {
-            // A notched mouse wheel: whole clicks.
-            let delta = event.scrollingDeltaY
-            guard delta != 0 else { return }
-            let steps = Int((delta > 0 ? delta.rounded(.up) : delta.rounded(.down)))
-            session.scrollWheel(steps: max(-8, min(8, steps)), at: point)
+            // A notched mouse wheel. The system has already turned the
+            // notches into lines and points with its acceleration applied,
+            // so pass its numbers on unchanged. A slow notch is one line
+            // but a single point, so lines cannot be worked out from points.
+            guard let wheel = event.cgEvent else { return }
+            func field(_ field: CGEventField) -> Int { Int(wheel.getIntegerValueField(field)) }
+            let lines = (field(.scrollWheelEventDeltaAxis2), field(.scrollWheelEventDeltaAxis1))
+            // Read as an integer, this field is already 16.16.
+            let fixed = (field(.scrollWheelEventFixedPtDeltaAxis2), field(.scrollWheelEventFixedPtDeltaAxis1))
+            let points = (field(.scrollWheelEventPointDeltaAxis2), field(.scrollWheelEventPointDeltaAxis1))
+            // An event that says nothing moves nothing, the pointer included.
+            guard lines != (0, 0) || fixed != (0, 0) || points != (0, 0) else { return }
+            // With Shift down this Mac has already turned the wheel
+            // sideways, and the other Mac has Shift down as well. What it
+            // makes of a sideways wheel then has not been seen, so nothing
+            // is sent, which is what Shift and the wheel always did here.
+            guard !event.modifierFlags.contains(.shift) else { return }
+            // A Mac scrolls whatever is under its own pointer, so put the
+            // pointer there first.
+            session.pointer(buttons: buttons, at: point)
+            session.scrollWheel(lines: lines, fixed: fixed, points: points, at: point)
             return
         }
 
@@ -506,13 +543,42 @@ public final class RemoteCanvasView: NSView {
     public override func performKeyEquivalent(with event: NSEvent) -> Bool {
         guard window?.firstResponder === self,
               session.canSendInput,
-              session.settings.captureSystemShortcuts,
-              event.type == .keyDown,
-              pointerIsInside else {
+              event.type == .keyDown else {
             return super.performKeyEquivalent(with: event)
         }
-        keyDown(with: event)
-        return true
+        if session.settings.captureSystemShortcuts, pointerIsInside {
+            keyDown(with: event)
+            return true
+        }
+        // Standard editing shortcuts (⌘C/⌘V/⌘X/⌘A/⌘Z) belong to the focused
+        // remote screen even when the pointer is outside the canvas or system
+        // shortcut capture is turned off — otherwise AppKit routes them to the
+        // local Edit menu where they beep and never reach the remote computer.
+        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if mods == .command || mods == [.command, .shift],
+           let letter = commandLetter(of: event), Self.editingLetters.contains(letter) {
+            keyDown(with: event)
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    private static let editingLetters: Set<Character> = ["c", "v", "x", "a", "z"]
+
+    /// The letter of a shortcut made with Command and without Control: the
+    /// one the keyboard's layout types, or, where that is no Latin letter, as
+    /// with Russian or Greek, the one the key has on a US keyboard, which is
+    /// the letter the Mac's own menus answer to then. A layout such as Dvorak
+    /// types a Latin letter of its own, and that is the shortcut.
+    private func commandLetter(of event: NSEvent) -> Character? {
+        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        guard mods.contains(.command), !mods.contains(.control) else { return nil }
+        if let typed = event.charactersIgnoringModifiers?.lowercased(),
+           typed.count == 1, let letter = typed.first,
+           letter.isASCII, letter.isLetter {
+            return letter
+        }
+        return KeyCodes.usCharacter(forMacKeyCode: event.keyCode)?.lowercased().first
     }
 
     private var pointerIsInside: Bool {
@@ -520,15 +586,57 @@ public final class RemoteCanvasView: NSView {
         return bounds.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil))
     }
 
+    /// Whether ⌘Tab, ⌘Space and the other shortcuts the Mac keeps for itself
+    /// should come to this view, to be sent on: when the settings say so, the
+    /// session takes input, and this view has the keyboard in the active
+    /// window with the pointer over it. Moving the pointer off the remote
+    /// screen is how to use them on this Mac again.
+    private var wantsSystemHotKeys: Bool {
+        guard let window else { return false }
+        let settings = session.settings
+        return settings.captureSystemShortcuts && settings.captureSystemHotKeys
+            && session.canSendInput
+            && NSApp.isActive && window.isKeyWindow && window.attachedSheet == nil
+            && window.firstResponder === self
+            && pointerIsInside
+    }
+
+    private func updateSystemHotKeys() {
+        if wantsSystemHotKeys {
+            SystemHotKeys.setAside(for: self)
+        } else {
+            SystemHotKeys.giveBack(from: self)
+        }
+    }
+
     public override func keyDown(with event: NSEvent) {
         guard session.canSendInput else { return }
+        #if DEBUG
+        if Self.logsKeys {
+            print("automation: key \(event.keyCode) flags 0x\(String(event.modifierFlags.intersection(.deviceIndependentFlagsMask).rawValue, radix: 16))")
+        }
+        #endif
+        let letter = commandLetter(of: event)
+        if letter == "v" {
+            // Flush any pending local clipboard change into the FIFO input
+            // queue ahead of ⌘V so the remote Mac always pastes the latest
+            // local clipboard.
+            session.clipboard.syncLocalClipboardBeforePaste()
+        }
         session.hardwareKeyDown(stroke(for: event))
+        if letter == "c" || letter == "x" {
+            session.clipboard.noteRemoteCopyRequested()
+        }
         if event.modifierFlags.contains(.command) {
             // AppKit never delivers the key-up of a key pressed with Command
             // held, so the key is let go at once rather than left down.
             session.hardwareKeyUp(key: Int(event.keyCode))
         }
     }
+
+    #if DEBUG
+    private static let logsKeys = ProcessInfo.processInfo.environment["OPENSCREENS_LOG_KEYS"] == "1"
+    #endif
 
     public override func keyUp(with event: NSEvent) {
         session.hardwareKeyUp(key: Int(event.keyCode))

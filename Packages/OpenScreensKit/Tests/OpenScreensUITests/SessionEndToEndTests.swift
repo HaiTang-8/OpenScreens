@@ -3,6 +3,7 @@ import Foundation
 import OpenScreensCore
 import RFBTestServer
 import Testing
+import rootshellVNC
 @testable import OpenScreensUI
 
 /// Drives a real `RemoteSession` against the loopback test server: the same
@@ -14,6 +15,9 @@ struct SessionEndToEndTests {
     private func makeSession(
         password: String? = nil,
         image: CGImage? = DemoDesktop.testCard(),
+        storage: any SecretStorage = InMemorySecretStorage(),
+        quickConnect: Bool = false,
+        addressPassword: String? = nil,
         configure: (inout Computer) -> Void = { _ in }
     ) async throws -> (RemoteSession, RFBTestServer, AppModel) {
         let image = try #require(image)
@@ -28,13 +32,18 @@ struct SessionEndToEndTests {
         let model = AppModel(
             library: LibraryStore(fileURL: nil, backupsDirectory: nil),
             settings: AppSettings(defaults: defaults),
-            credentials: CredentialStore(storage: InMemorySecretStorage()))
+            credentials: CredentialStore(storage: storage))
         var computer = Computer(
             name: "Test", host: "127.0.0.1", port: Int(port), kind: .other,
             settings: .defaults(for: .other))
         configure(&computer)
-        computer = model.library.add(computer)
-        let session = model.sessions.open(computer)
+        let session: RemoteSession
+        if quickConnect {
+            session = model.sessions.open(ConnectionTarget(
+                host: computer.host, port: computer.port, password: addressPassword, kind: computer.kind))
+        } else {
+            session = model.sessions.open(model.library.add(computer))
+        }
         // Stand in for the canvas, which normally reports its size.
         session.viewport.viewSize = CGSize(width: 640, height: 400)
         return (session, server, model)
@@ -76,6 +85,178 @@ struct SessionEndToEndTests {
         #expect(pixels.isClose(to: (0, 255, 0), atX: 280, y: 30))       // top right: green
         #expect(pixels.isClose(to: (0, 0, 255), atX: 40, y: 170))       // bottom left: blue
         #expect(pixels.isClose(to: (255, 255, 255), atX: 280, y: 170))  // bottom right: white
+    }
+
+    /// The app counts the sessions that were of use before it asks for a
+    /// star. A session is asked about when it is closed while it is
+    /// connected: once, however often it is closed, and never if it did not
+    /// connect.
+    @Test func aSessionClosedWhileConnectedIsAskedAboutOnce() async throws {
+        let (session, server, model) = try await makeSession()
+        defer { server.stop() }
+        var asked: [TimeInterval] = []
+        model.sessions.sessionCountsAsUse = { asked.append($0); return false }
+
+        session.start()
+        #expect(await waitUntil { session.phase == .connected })
+        #expect(asked.isEmpty)
+        try await Task.sleep(for: .milliseconds(300))
+
+        // The Mac closes a session twice: when its window is asked to close
+        // and when the window goes.
+        model.sessions.close(session)
+        model.sessions.close(session)
+        session.end()
+        session.noteUse()
+        model.resignActive()
+        #expect(asked.count == 1)
+        let duration = try #require(asked.first)
+        #expect(duration >= 0.25)
+        #expect(duration < 30)
+
+        // One that never got as far as connecting is not a use of the app.
+        let (other, otherServer, otherModel) = try await makeSession(password: "right")
+        defer { otherServer.stop() }
+        var askedOfOther = 0
+        otherModel.sessions.sessionCountsAsUse = { _ in askedOfOther += 1; return true }
+        other.start()
+        #expect(await waitUntil {
+            if case .awaitingCredentials = other.phase { return true }
+            return false
+        })
+        otherModel.resignActive()
+        otherModel.sessions.close(other)
+        #expect(askedOfOther == 0)
+    }
+
+    /// Most sessions on a phone are never closed: the app is left with them
+    /// open, as a Mac's is quit. Leaving the app asks about every session
+    /// that is connected, until one has counted, and a session that has
+    /// counted is not counted again when it is closed.
+    @Test func aSessionTheAppIsLeftWithCountsOnce() async throws {
+        let (session, server, model) = try await makeSession()
+        defer { server.stop() }
+        var asked = 0
+        var counts = false
+        model.sessions.sessionCountsAsUse = { _ in
+            asked += 1
+            return counts
+        }
+
+        // Leaving before anything is connected asks nothing.
+        model.resignActive()
+        #expect(asked == 0)
+
+        session.start()
+        #expect(await waitUntil { session.phase == .connected })
+
+        // Left too soon for it to count: it is asked about the next time.
+        model.resignActive()
+        #expect(asked == 1)
+        counts = true
+        model.resignActive()
+        #expect(asked == 2)
+
+        // Having counted, it is left alone: when the app is left again and
+        // when it is closed.
+        model.resignActive()
+        session.noteUse()
+        model.sessions.close(session)
+        #expect(asked == 2)
+    }
+
+    /// The picture is drawn on a layer of the engine's own, which the canvas
+    /// hosts, and only what changed on the remote screen is copied to it.
+    /// Publishing a copy of the whole screen for every change is what made a
+    /// Standard session slow, so the session must not go back to it.
+    @Test func thePictureIsDrawnOnTheEnginesLayerAndFollowsTheScreen() async throws {
+        let (session, server, model) = try await makeSession()
+        defer {
+            model.sessions.close(session)
+            server.stop()
+        }
+        let canvas = RemoteCanvasView(session: session)
+        let presenter = session.engine.framebufferPresenter
+        #expect(presenter.layer.superlayer != nil)
+        #expect(canvas.layer != nil)
+        #expect(!presenter.hasContents)
+
+        session.start()
+        #expect(await waitUntil { session.phase == .connected })
+        #expect(await waitUntil { presenter.hasContents })
+        #expect(presenter.layer.contents != nil)
+        #expect(presenter.presentedPixelSize == CGSize(width: 320, height: 200))
+        #expect(session.engine.currentImage == nil)
+
+        // The remote screen changes, and the layer shows the change.
+        let shownBefore = presenter.presentedFrameCount
+        server.setImage(try #require(DemoDesktop.image(width: 320, height: 200, style: .sunrise)))
+        #expect(await waitUntil { presenter.presentedFrameCount > shownBefore })
+        let followed = await waitUntil {
+            guard let image = session.screenshot(), let pixels = Pixels(image) else { return false }
+            return [(10, 10), (160, 100), (300, 190)].allSatisfy { x, y in
+                let colour = server.color(atX: x, y: y)
+                return pixels.isClose(
+                    to: (Int(colour.red), Int(colour.green), Int(colour.blue)), atX: x, y: y)
+            }
+        }
+        #expect(followed)
+        #expect(session.engine.currentImage == nil)
+
+        // A session that has ended leaves nothing on the layer.
+        session.end()
+        #expect(await waitUntil { !presenter.hasContents })
+    }
+
+    /// "Frames" in the statistics is how many pictures a second were put on
+    /// the screen. It used to count the updates a server sent, which are not
+    /// pictures: a Mac sends one change of its screen as a dozen of them,
+    /// and a desktop doing fifty frames a second read as five hundred and
+    /// fifty.
+    @Test func framesInTheStatisticsArePicturesShownNotUpdatesReceived() async throws {
+        let (session, server, model) = try await makeSession()
+        defer {
+            model.sessions.close(session)
+            server.stop()
+        }
+        session.start()
+        #expect(await waitUntil { session.phase == .connected })
+        let presenter = session.engine.framebufferPresenter
+        #expect(await waitUntil { presenter.hasContents })
+
+        // An update that arrives while the picture may not change is taken
+        // in and not shown: an update, and no picture.
+        session.engine.suspendsDisplayPresentation = true
+        await session.sampleStatistics()
+        let updatesBefore = try #require(await session.engine.currentStatistics())
+            .transport.framebufferUpdateCount
+        let shownBefore = presenter.presentedFrameCount
+        server.setImage(try #require(DemoDesktop.image(width: 320, height: 200, style: .sunrise)))
+        var arrived = false
+        for _ in 0..<400 where !arrived {
+            let updates = await session.engine.currentStatistics()?.transport.framebufferUpdateCount
+            arrived = (updates ?? 0) > updatesBefore
+            if !arrived {
+                try await Task.sleep(for: .milliseconds(25))
+            }
+        }
+        #expect(arrived, "the server's change never arrived")
+        // A rate is counted over a fifth of a second or more.
+        try await Task.sleep(for: .milliseconds(300))
+        await session.sampleStatistics()
+        #expect(presenter.presentedFrameCount == shownBefore)
+        #expect(session.statistics?.framesPerSecond == 0)
+
+        // Shown, it counts.
+        session.engine.suspendsDisplayPresentation = false
+        #expect(await waitUntil { presenter.presentedFrameCount > shownBefore })
+        try await Task.sleep(for: .milliseconds(300))
+        await session.sampleStatistics()
+        let shownSince = presenter.presentedFrameCount - shownBefore
+        let reading = try #require(session.statistics?.framesPerSecond)
+        #expect(reading > 0)
+        // No more than what was shown, over no less than the wait.
+        #expect(reading <= Double(shownSince) / 0.3)
     }
 
     /// A session keeps a picture of the screen it showed for the computer's
@@ -128,6 +309,125 @@ struct SessionEndToEndTests {
         #expect(pointer.contains(.pointer(x: 123, y: 45, buttons: 0x01)))
         #expect(pointer.contains(.pointer(x: 123, y: 45, buttons: 0x00)))
         #expect(pointer.contains(.pointer(x: 300, y: 199, buttons: 0x04)))
+    }
+
+    /// A server that is not a Mac is sent a wheel click for every line and,
+    /// as it always was, no more than eight for one event.
+    @Test func aWheelReachesAServerThatIsNotAMacAsClicks() async throws {
+        let (session, server, model) = try await makeSession()
+        defer {
+            model.sessions.close(session)
+            server.stop()
+        }
+        session.start()
+        #expect(await waitUntil { session.phase == .connected })
+
+        // Three lines down: three clicks.
+        session.scrollWheel(
+            lines: (0, -3), fixed: (0, -3 << 16), points: (0, -30),
+            at: CGPoint(x: 50, y: 60))
+        // A fast spin of twenty-five lines up: eight.
+        session.scrollWheel(
+            lines: (0, 25), fixed: (0, 25 << 16), points: (0, 250),
+            at: CGPoint(x: 70, y: 80))
+        // And something after them, to know when all of it has arrived.
+        session.click(.left, at: CGPoint(x: 5, y: 5))
+
+        #expect(await server.waitForEvents { events in
+            events.contains(.pointer(x: 5, y: 5, buttons: 0x01))
+        })
+        let events = server.events
+        #expect(events.filter { $0 == .pointer(x: 50, y: 60, buttons: 0x10) }.count == 3)
+        #expect(events.filter { $0 == .pointer(x: 70, y: 80, buttons: 0x08) }.count == 8)
+    }
+
+    /// A button that is held stays down while the wheel turns. Each click of
+    /// the wheel used to be followed by a pointer event with no button in
+    /// it, which let go of whatever was being dragged.
+    @Test func aHeldButtonStaysDownWhileTheWheelTurns() async throws {
+        let (session, server, model) = try await makeSession()
+        defer {
+            model.sessions.close(session)
+            server.stop()
+        }
+        session.start()
+        #expect(await waitUntil { session.phase == .connected })
+
+        let place = CGPoint(x: 40, y: 30)
+        session.pointer(buttons: .left, at: place)
+        session.scrollWheel(
+            lines: (0, -2), fixed: (0, -2 << 16), points: (0, -20), at: place)
+        session.pointer(buttons: [], at: place)
+
+        #expect(await server.waitForEvents { events in
+            events.last == .pointer(x: 40, y: 30, buttons: 0x00)
+                && events.contains(.pointer(x: 40, y: 30, buttons: 0x11))
+        })
+        let pointer = server.events.filter {
+            if case .pointer = $0 { return true }
+            return false
+        }
+        #expect(pointer.filter { $0 == .pointer(x: 40, y: 30, buttons: 0x11) }.count == 2)
+        // Let go once, at the end, and never in between.
+        #expect(pointer.filter { $0 == .pointer(x: 40, y: 30, buttons: 0x00) }.count == 1)
+        #expect(!pointer.contains(.pointer(x: 40, y: 30, buttons: 0x10)))
+    }
+
+    /// A Mac is sent the wheel's own numbers, however fast it turned. The
+    /// eight clicks an event used to be cut down to were eight points there.
+    @Test func aMacIsSentTheWheelsOwnNumbers() throws {
+        let fast = try #require(RemoteSession.wheelEvent(
+            lines: (0, 25), fixed: (0, 25 << 16 | 0x8000), points: (0, 262),
+            natural: true, replayedAsAWheel: true, at: (10, 20)))
+        #expect(fast.deltaY == 25)
+        #expect(fast.fixedDeltaY == Int32(25 << 16 | 0x8000))
+        #expect(fast.pointDeltaY == 262)
+        #expect(fast.deltaX == 0 && fast.fixedDeltaX == 0 && fast.pointDeltaX == 0)
+        #expect(fast.x == 10 && fast.y == 20)
+        #expect(!fast.flags.contains(.continuous))
+
+        // A slow notch is one line and a single point, and stays so.
+        let slow = try #require(RemoteSession.wheelEvent(
+            lines: (0, -1), fixed: (0, -6554), points: (0, -1),
+            natural: true, replayedAsAWheel: true, at: (0, 0)))
+        #expect(slow.deltaY == -1 && slow.fixedDeltaY == -6554 && slow.pointDeltaY == -1)
+
+        // A wheel that tilts, or a second one, goes sideways.
+        let sideways = try #require(RemoteSession.wheelEvent(
+            lines: (3, 0), fixed: (3 << 16, 0), points: (31, 0),
+            natural: true, replayedAsAWheel: true, at: (0, 0)))
+        #expect(sideways.deltaX == 3 && sideways.pointDeltaX == 31 && sideways.deltaY == 0)
+
+        // With natural scrolling off every number changes its sign.
+        let turned = try #require(RemoteSession.wheelEvent(
+            lines: (3, 25), fixed: (3 << 16, 25 << 16), points: (31, 262),
+            natural: false, replayedAsAWheel: true, at: (0, 0)))
+        #expect(turned.deltaX == -3 && turned.deltaY == -25)
+        #expect(turned.fixedDeltaX == Int32(-(3 << 16)) && turned.fixedDeltaY == Int32(-(25 << 16)))
+        #expect(turned.pointDeltaX == -31 && turned.pointDeltaY == -262)
+    }
+
+    @Test func aServerThatIsNotAMacIsSentNoMoreThanEightClicksAndNoneSideways() throws {
+        let up = try #require(RemoteSession.wheelEvent(
+            lines: (0, 25), fixed: (0, 25 << 16), points: (0, 250),
+            natural: true, replayedAsAWheel: false, at: (1, 2)))
+        #expect(up.deltaY == 8 && up.deltaX == 0)
+        let down = try #require(RemoteSession.wheelEvent(
+            lines: (4, -40), fixed: (4 << 16, -40 << 16), points: (40, -400),
+            natural: true, replayedAsAWheel: false, at: (1, 2)))
+        #expect(down.deltaY == -8 && down.deltaX == 0 && down.pointDeltaX == 0)
+        // Sideways alone is nothing to such a server, as it always was.
+        #expect(RemoteSession.wheelEvent(
+            lines: (3, 0), fixed: (3 << 16, 0), points: (31, 0),
+            natural: true, replayedAsAWheel: false, at: (1, 2)) == nil)
+    }
+
+    @Test func aWheelThatDidNotTurnSendsNothing() {
+        for replayed in [true, false] {
+            #expect(RemoteSession.wheelEvent(
+                lines: (0, 0), fixed: (0, 0), points: (0, 0),
+                natural: true, replayedAsAWheel: replayed, at: (1, 2)) == nil)
+        }
     }
 
     @Test func viewportMapsViewPointsToRemotePixels() async throws {
@@ -305,6 +605,142 @@ struct SessionEndToEndTests {
         #expect(model.library.computer(session.computer.id)?.lastConnectedAt != nil)
     }
 
+    @Test func anUnreadableSavedPasswordReportsTheKeychainFailure() async throws {
+        let (session, server, model) = try await makeSession(storage: UnreadableCredentials()) {
+            $0.kind = .mac
+        }
+        defer {
+            model.sessions.close(session)
+            server.stop()
+        }
+
+        session.start()
+
+        guard case .awaitingCredentials(let prompt) = session.phase else {
+            Issue.record("Expected a sign-in prompt")
+            return
+        }
+        #expect(prompt.message?.localizedCaseInsensitiveContains("keychain") == true)
+    }
+
+    @Test func anUnreadableSSHPasswordAllowsManualSignIn() async throws {
+        let (session, server, model) = try await makeSession(
+            storage: UnreadableCredentials(failingKind: .ssh)) {
+            $0.ssh.isEnabled = true
+            $0.ssh.host = $0.host
+            $0.ssh.port = $0.port
+            $0.ssh.username = "tunnel-user"
+            $0.ssh.authentication = .password
+        }
+        defer {
+            model.sessions.close(session)
+            server.stop()
+        }
+
+        session.start()
+
+        guard case .awaitingCredentials(let prompt) = session.phase else {
+            Issue.record("Expected an SSH sign-in prompt")
+            return
+        }
+        #expect(prompt.purpose == .secureTunnel)
+        #expect(prompt.username == "tunnel-user")
+        #expect(prompt.message?.contains("saved SSH password could not be read") == true)
+
+        // A manually entered password must bypass the failing Keychain read.
+        session.submitCredentials(username: "", password: "pilot", remember: false)
+        #expect(session.phase == .connecting)
+    }
+
+    @Test func aPasswordOnlyPromptPreservesTheSavedUsername() async throws {
+        let (session, server, model) = try await makeSession(
+            password: "pilot", storage: UnreadableCredentials()) {
+            $0.username = "existing-user"
+        }
+        defer {
+            model.sessions.close(session)
+            server.stop()
+        }
+        let computerID = session.computer.id
+        session.start()
+
+        guard case .awaitingCredentials(let prompt) = session.phase else {
+            Issue.record("Expected a sign-in prompt")
+            return
+        }
+        #expect(!prompt.asksForUsername)
+        #expect(prompt.username == "existing-user")
+
+        // The overlay sends an empty username when it has no username field.
+        session.submitCredentials(username: "", password: "pilot", remember: false)
+        try #require(await waitUntil { model.library.computer(computerID)?.lastConnectedAt != nil })
+        #expect(session.computer.username == "existing-user")
+        #expect(model.library.computer(computerID)?.username == "existing-user")
+    }
+
+    @Test func anAddressPasswordForQuickConnectNeverEntersTheKeychain() async throws {
+        let storage = InMemorySecretStorage()
+        let (session, server, model) = try await makeSession(
+            password: "pilot", storage: storage, quickConnect: true, addressPassword: "pilot")
+        defer {
+            model.sessions.close(session)
+            server.stop()
+        }
+
+        #expect(storage.accounts().isEmpty)
+        session.start()
+        #expect(await waitUntil { session.phase == .connected })
+        #expect(storage.accounts().isEmpty)
+    }
+
+    /// Saving a quick connection to the library keeps its password, as it
+    /// did when the password went to the keychain as soon as it was opened.
+    @Test func savingAQuickConnectionToTheLibraryKeepsItsPassword() async throws {
+        let storage = InMemorySecretStorage()
+        let (session, server, model) = try await makeSession(
+            password: "pilot", storage: storage, quickConnect: true, addressPassword: "pilot")
+        defer {
+            model.sessions.close(session)
+            server.stop()
+        }
+        session.start()
+        #expect(await waitUntil { session.phase == .connected })
+        #expect(storage.accounts().isEmpty)
+
+        session.saveToLibrary()
+
+        #expect(model.library.computer(session.computer.id) != nil)
+        #expect(CredentialStore(storage: storage).password(for: session.computer.id) == "pilot")
+    }
+
+    @Test func quickConnectRetriesWithTheEnteredPasswordWithoutStoringIt() async throws {
+        let storage = InMemorySecretStorage()
+        let (session, server, model) = try await makeSession(
+            password: "pilot", storage: storage, quickConnect: true)
+        defer {
+            model.sessions.close(session)
+            server.stop()
+        }
+
+        session.start()
+        try #require(await waitUntil {
+            if case .awaitingCredentials = session.phase { return true }
+            return false
+        })
+        session.submitCredentials(username: "", password: "pilot", remember: true)
+        try #require(await waitUntil { session.phase == .connected })
+        #expect(storage.accounts().isEmpty)
+
+        server.endSessions(announced: true)
+        try #require(await waitUntil {
+            if case .failed = session.phase { return true }
+            return false
+        })
+        session.retry()
+        #expect(await waitUntil { session.phase == .connected })
+        #expect(storage.accounts().isEmpty)
+    }
+
     @Test func aRefusedConnectionReportsFailure() async throws {
         let (session, server, model) = try await makeSession()
         // Nothing is listening once the server has stopped.
@@ -367,6 +803,237 @@ struct SessionEndToEndTests {
         #expect(await waitUntil { session.phase == .connected })
     }
 
+    /// Folding a phone is not an edit to how the computer connects.
+    @Test func aChangeOfPostureIsNotSavedAsASetting() async throws {
+        let (session, server, model) = try await makeSession { computer in
+            computer.settings.postures.folded = PosturePresets.Preset(
+                touchInput: .touch, moreSpace: true)
+        }
+        defer {
+            model.sessions.close(session)
+            server.stop()
+        }
+        session.start()
+        #expect(await waitUntil { session.phase == .connected })
+
+        // Nothing has been said about how the device is held: a phone that
+        // does not fold, or one whose hinge the system does not report.
+        #expect(session.devicePosture == nil)
+        #expect(session.settings.touchInput == .trackpad)
+
+        session.devicePostureChanged(to: .folded)
+        #expect(session.devicePosture == .folded)
+        #expect(session.settings.touchInput == .touch)
+        #expect(session.settings.minimumDesktopSize == CGSize(width: 1024, height: 600))
+
+        // What is saved, and what a settings sheet would edit, is still the
+        // answer for the phone open. Unfolding would otherwise leave the
+        // folded posture behind as though someone had typed it in.
+        #expect(session.computer.settings.touchInput == .trackpad)
+        #expect(session.computer.settings.minimumDesktopSize == CGSize(width: 720, height: 600))
+        let saved = try #require(model.library.computer(session.computer.id))
+        #expect(saved.settings.touchInput == .trackpad)
+
+        // And only what the posture had an opinion about comes apart again.
+        session.devicePostureChanged(to: .open)
+        #expect(session.settings.touchInput == .trackpad)
+        #expect(session.settings.postures.folded.touchInput == .touch)
+    }
+
+    /// A computer's settings go to every device it is synced to. What they
+    /// say for a folding phone held open is not for a Mac, an iPad or a phone
+    /// that does not fold, which were all taken for open and given it.
+    @Test func aDeviceWhoseHingeHasSaidNothingUsesTheComputersOwnSettings() async throws {
+        let (session, server, model) = try await makeSession { computer in
+            computer.settings.postures = .foldableDefaults
+        }
+        defer {
+            model.sessions.close(session)
+            server.stop()
+        }
+        session.start()
+        #expect(await waitUntil { session.phase == .connected })
+
+        #expect(session.devicePosture == nil)
+        #expect(session.settings == session.computer.settings)
+        // Open, the suggested answers ask for more space.
+        #expect(!session.settings.moreSpace)
+
+        // Once a hinge says the phone is open, they are used,
+        session.devicePostureChanged(to: .open)
+        #expect(session.settings.moreSpace)
+        // and when there is no hinge to say any more, they are not.
+        session.devicePostureChanged(to: nil)
+        #expect(session.settings == session.computer.settings)
+    }
+
+    /// The session's own controls change what is in force. With a folded
+    /// phone's answer in force, Touch Mode and More Space used to change the
+    /// computer's own settings, which the answer then overruled: the button
+    /// did nothing.
+    @Test func aSessionsControlsChangeWhatIsInForce() async throws {
+        let (session, server, model) = try await makeSession { computer in
+            computer.settings.postures.folded = PosturePresets.Preset(
+                touchInput: .touch, moreSpace: true)
+        }
+        defer {
+            model.sessions.close(session)
+            server.stop()
+        }
+        session.start()
+        #expect(await waitUntil { session.phase == .connected })
+        session.devicePostureChanged(to: .folded)
+        #expect(session.settings.touchInput == .touch)
+
+        // What the Touch Mode button and the More Space switch do.
+        session.update { $0.touchInput = $0.touchInput == .trackpad ? .touch : .trackpad }
+        session.update { $0.moreSpace = false }
+        #expect(session.settings.touchInput == .trackpad)
+        #expect(!session.settings.moreSpace)
+
+        // Kept as the folded phone's answers, and saved as them.
+        let saved = try #require(model.library.computer(session.computer.id))
+        #expect(saved.settings.postures.folded.touchInput == .trackpad)
+        #expect(saved.settings.postures.folded.moreSpace == false)
+        #expect(saved.settings.touchInput == .trackpad)
+
+        // A setting folded has no answer for is the computer's own.
+        session.update { $0.scaling = .fill }
+        #expect(session.computer.settings.scaling == .fill)
+        session.devicePostureChanged(to: .open)
+        #expect(session.settings.scaling == .fill)
+    }
+
+    /// A Mac that answered a small desktop with one of its own choosing is
+    /// asked for the size every Mac gives for as long as the app runs, when
+    /// it is connected to again as well.
+    @Test func aMacThatTurnedASmallDesktopDownIsAskedForMoreRoomWhenConnectedToAgain() {
+        let computer = Computer(
+            name: "Mac", host: "127.0.0.1", port: 5900, kind: .mac, settings: .defaults(for: .mac))
+        let small = RemoteSession.configuration(for: computer).matchClientMinimumPointSize
+        #expect(small == CGSize(width: 720, height: 600))
+
+        RemoteSession.refusesSmallDesktops.insert(computer.id)
+        defer { RemoteSession.refusesSmallDesktops.remove(computer.id) }
+        let again = RemoteSession.configuration(for: computer).matchClientMinimumPointSize
+        #expect(again == CGSize(width: 1024, height: 600))
+    }
+
+    /// Only a fold is waited out. A window resized, a phone turned or a
+    /// keyboard brought up is asked for at once, as it always was; every
+    /// change of size used to wait 300 ms.
+    @Test func aChangeOfSizeThatIsNotAFoldIsAskedForAtOnce() async throws {
+        let (session, server, model) = try await makeSession()
+        defer {
+            model.sessions.close(session)
+            server.stop()
+        }
+        session.start()
+        #expect(await waitUntil { session.phase == .connected })
+
+        session.viewDidResize(to: CGSize(width: 640, height: 400), displayScale: 2)
+        session.viewDidResize(to: CGSize(width: 400, height: 640), displayScale: 2)
+        #expect(session.lastRequestedViewSize == CGSize(width: 400, height: 640))
+        // And on a phone whose hinge has spoken, too, while it is not folded.
+        session.devicePostureChanged(to: .open)
+        session.viewDidResize(to: CGSize(width: 640, height: 400), displayScale: 2)
+        #expect(session.lastRequestedViewSize == CGSize(width: 640, height: 400))
+    }
+
+    /// A fold passes the window through a run of sizes. Only the one it comes
+    /// to rest at is asked for.
+    @Test func aFoldIsAskedForOnceItsSizeHasComeToRest() async throws {
+        let (session, server, model) = try await makeSession()
+        defer {
+            model.sessions.close(session)
+            server.stop()
+        }
+        session.start()
+        #expect(await waitUntil { session.phase == .connected })
+        session.devicePostureChanged(to: .open)
+        session.viewDidResize(to: CGSize(width: 669, height: 935), displayScale: 3)
+        let before = session.displaySizeRequestCount
+
+        // Sizes the Simulator's Duo went through as it was folded shut.
+        session.devicePostureChanged(to: .folded)
+        for size in [CGSize(width: 669, height: 475), CGSize(width: 669, height: 935),
+                     CGSize(width: 669, height: 933), CGSize(width: 594, height: 463)] {
+            session.viewDidResize(to: size, displayScale: 3)
+        }
+        #expect(session.displaySizeRequestCount == before)
+        #expect(await waitUntil { session.displaySizeRequestCount > before })
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(session.displaySizeRequestCount == before + 1)
+        #expect(session.lastRequestedViewSize == CGSize(width: 594, height: 463))
+    }
+
+    /// A hinge going back and forth between two postures that want desktops
+    /// of different sizes used to start the wait afresh each time, and the
+    /// desktop was never asked for while it went on. The deadline holds.
+    @Test func aPhoneFoldedBackAndForthIsStillAskedForADesktop() async throws {
+        let (session, server, model) = try await makeSession { computer in
+            computer.settings.postures.open = PosturePresets.Preset(moreSpace: true)
+            computer.settings.postures.folded = PosturePresets.Preset(moreSpace: false)
+        }
+        defer {
+            model.sessions.close(session)
+            server.stop()
+        }
+        session.start()
+        #expect(await waitUntil { session.phase == .connected })
+        session.devicePostureChanged(to: .open)
+        session.viewDidResize(to: CGSize(width: 669, height: 935), displayScale: 3)
+        let before = session.displaySizeRequestCount
+
+        // Every quarter of a second for three and a half: shorter than the
+        // wait for the size to come to rest.
+        let start = ContinuousClock.now
+        var askedAfter: Duration?
+        for step in 0..<14 {
+            session.devicePostureChanged(to: step.isMultiple(of: 2) ? .folded : .open)
+            session.viewDidResize(
+                to: CGSize(width: 594 + step % 2 * 75, height: 463 + step % 2 * 472), displayScale: 3)
+            try await Task.sleep(for: .milliseconds(250))
+            if askedAfter == nil, session.displaySizeRequestCount > before {
+                askedAfter = ContinuousClock.now - start
+            }
+        }
+        let asked = try #require(askedAfter)
+        #expect(asked < .seconds(3))
+    }
+
+    /// The views that show a session start it as they appear, and with a
+    /// display they appear again each time it is plugged in or taken out.
+    /// A session that is waiting for a password is not started over by
+    /// that: it used to dial again and forget why it had asked.
+    @Test func aSessionsViewsStartItOnlyOnce() async throws {
+        let (session, server, model) = try await makeSession(password: "s3cret")
+        defer {
+            model.sessions.close(session)
+            server.stop()
+        }
+        session.startIfNeverStarted()
+        #expect(await waitUntil {
+            if case .awaitingCredentials = session.phase { return true }
+            return false
+        })
+        session.submitCredentials(username: "", password: "wrong", remember: false)
+        #expect(await waitUntil {
+            if case .awaitingCredentials(let prompt) = session.phase { return prompt.message != nil }
+            return false
+        })
+        let attempts = server.events.filter { $0 == .connected }.count
+
+        session.startIfNeverStarted()
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(server.events.filter { $0 == .connected }.count == attempts)
+        if case .awaitingCredentials(let prompt) = session.phase {
+            #expect(prompt.message != nil)
+        } else {
+            Issue.record("no longer asking for the password: \(session.phase)")
+        }
+    }
+
     @Test func endingASessionDisconnects() async throws {
         let (session, server, model) = try await makeSession()
         defer { server.stop() }
@@ -377,6 +1044,181 @@ struct SessionEndToEndTests {
         #expect(session.phase == .ended)
         #expect(await server.waitForEvents { $0.contains(.disconnected) })
         #expect(model.sessions.sessions.isEmpty)
+    }
+
+    // MARK: Out of sight
+
+    /// Whether the session shows what the server shows now, at a few places.
+    private func showsTheServersPicture(_ session: RemoteSession, _ server: RFBTestServer) -> Bool {
+        guard let image = session.screenshot(), let pixels = Pixels(image) else { return false }
+        return [(10, 10), (160, 100), (300, 190)].allSatisfy { x, y in
+            let colour = server.color(atX: x, y: y)
+            return pixels.isClose(
+                to: (Int(colour.red), Int(colour.green), Int(colour.blue)), atX: x, y: y)
+        }
+    }
+
+    /// The app declares the background mode for audio, which Picture in
+    /// Picture needs and which keeps an app running for as long as it plays.
+    /// Put away without the window, a session plays nothing and shows
+    /// nothing, as when the app was simply suspended, and goes on where it
+    /// is once the app is back, with what changed meanwhile.
+    @Test func aSessionPutAwayWithoutItsWindowStopsUntilTheAppIsBack() async throws {
+        let (session, server, model) = try await makeSession()
+        defer {
+            model.sessions.close(session)
+            server.stop()
+        }
+        let presenter = session.engine.framebufferPresenter
+        session.start()
+        #expect(await waitUntil { session.phase == .connected && presenter.hasContents })
+
+        session.appMovedToBackground(true)
+        #expect(session.engine.suspendsRemoteAudio)
+        #expect(session.engine.suspendsDisplayPresentation)
+        let shown = presenter.presentedFrameCount
+        server.setImage(try #require(DemoDesktop.image(width: 320, height: 200, style: .sunrise)))
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(presenter.presentedFrameCount == shown, "Nothing is shown in the background")
+
+        session.appMovedToBackground(false)
+        #expect(!session.engine.suspendsRemoteAudio)
+        #expect(!session.engine.suspendsDisplayPresentation)
+        // The remote screen is still by now, and still what changed is shown.
+        #expect(await waitUntil { showsTheServersPicture(session, server) })
+        #expect(session.phase == .connected)
+    }
+
+    @Test func aSessionWithItsWindowUpGoesOnInTheBackground() async throws {
+        let (session, server, model) = try await makeSession()
+        defer {
+            model.sessions.close(session)
+            server.stop()
+        }
+        let presenter = session.engine.framebufferPresenter
+        session.start()
+        #expect(await waitUntil { session.phase == .connected && presenter.hasContents })
+
+        session.pictureInPictureChanged(isUp: true)
+        session.appMovedToBackground(true)
+        #expect(!session.engine.suspendsRemoteAudio)
+        #expect(!session.engine.suspendsDisplayPresentation)
+        server.setImage(try #require(DemoDesktop.image(width: 320, height: 200, style: .sunrise)))
+        #expect(await waitUntil { showsTheServersPicture(session, server) })
+    }
+
+    @Test func closingTheWindowInTheBackgroundStopsTheSessionAsLeavingWithoutItWould() async throws {
+        let (session, server, model) = try await makeSession()
+        defer {
+            model.sessions.close(session)
+            server.stop()
+        }
+        session.start()
+        #expect(await waitUntil { session.phase == .connected })
+        session.pictureInPictureChanged(isUp: true)
+        session.appMovedToBackground(true)
+
+        session.pictureInPictureChanged(isUp: false)
+
+        #expect(session.engine.suspendsRemoteAudio)
+        #expect(session.engine.suspendsDisplayPresentation)
+    }
+
+    /// A Picture in Picture window that is up stays up while the session
+    /// reconnects, through every phase it passes on the way back.
+    @Test func aWindowStaysUpWhileTheSessionReconnects() async throws {
+        let (session, server, model) = try await makeSession()
+        defer {
+            model.sessions.close(session)
+            server.stop()
+        }
+        session.start()
+        #expect(await waitUntil { session.phase == .connected })
+        server.clearEvents()
+
+        var phases: [RemoteSession.Phase] = []
+        server.endSessions(announced: false)
+        let reconnected = await waitUntil(timeout: .seconds(15)) {
+            if phases.last != session.phase {
+                phases.append(session.phase)
+            }
+            return server.events.contains(.connected) && session.phase == .connected
+        }
+        #expect(reconnected)
+        let windowStays = phases.allSatisfy { $0.keepsPictureInPicture }
+        #expect(windowStays, "\(phases)")
+    }
+
+    /// It closes once the session needs the person, or has ended: they have
+    /// to come back to the app for it.
+    /// A Mac someone else is using puts its question again on every
+    /// reconnection. The user is asked once for each connection they make;
+    /// trying again is a new one.
+    @Test func aMacSomeoneElseIsUsingIsAskedAboutOncePerConnection() async throws {
+        let (session, server, _) = try await makeSession()
+        defer { server.stop() }
+        let request = VNCConfiguration.SessionChoiceRequest(
+            host: "127.0.0.1", port: 5900, consoleUserName: "Agent")
+        let isAsking = {
+            if case .awaitingSessionChoice = session.phase { return true }
+            return false
+        }
+
+        let first = Task { await session.chooseSession(request) }
+        #expect(await waitUntil { isAsking() })
+        #expect(session.phase == .awaitingSessionChoice(.init(consoleUserName: "Agent")))
+        session.answerSessionChoice(.ownSession)
+        #expect(await first.value == .ownSession)
+
+        #expect(await session.chooseSession(request) == .ownSession)
+        #expect(!isAsking())
+
+        session.retry()
+        let again = Task { await session.chooseSession(request) }
+        #expect(await waitUntil { isAsking() })
+        session.end()
+        #expect(await again.value == nil)
+    }
+
+    @Test func aWindowClosesOnceTheSessionNeedsSomeoneOrHasEnded() {
+        let signIn = RemoteSession.CredentialPrompt(message: nil, username: "", asksForUsername: true)
+        let key = RemoteSession.HostKeyPrompt(
+            host: "example", port: 22, keyType: "ssh-ed25519", fingerprint: "SHA256:x")
+        #expect(!RemoteSession.Phase.awaitingCredentials(signIn).keepsPictureInPicture)
+        #expect(!RemoteSession.Phase.awaitingHostKey(key).keepsPictureInPicture)
+        #expect(!RemoteSession.Phase.awaitingSessionChoice(.init(consoleUserName: "Agent")).keepsPictureInPicture)
+        #expect(!RemoteSession.Phase.failed("The computer did not answer.").keepsPictureInPicture)
+        #expect(!RemoteSession.Phase.ended.keepsPictureInPicture)
+        #expect(!RemoteSession.Phase.idle.keepsPictureInPicture)
+        #expect(RemoteSession.Phase.connected.keepsPictureInPicture)
+        #expect(RemoteSession.Phase.connecting.keepsPictureInPicture)
+        #expect(RemoteSession.Phase.reconnecting(attempt: 2).keepsPictureInPicture)
+    }
+
+    /// While the device may be locked the engine draws nothing, which is
+    /// what keeps the app from being killed for drawing then. A change made
+    /// in that time is shown once the device is unlocked, though the screen
+    /// sends nothing more after it.
+    @Test func whatChangedWhileTheDeviceWasLockedIsShownOnceItIsUnlocked() async throws {
+        let (session, server, model) = try await makeSession()
+        defer {
+            VNCPresentationPolicy.isPresentationProhibited = { false }
+            model.sessions.close(session)
+            server.stop()
+        }
+        let presenter = session.engine.framebufferPresenter
+        session.start()
+        #expect(await waitUntil { session.phase == .connected && presenter.hasContents })
+
+        VNCPresentationPolicy.isPresentationProhibited = { true }
+        let shown = presenter.presentedFrameCount
+        server.setImage(try #require(DemoDesktop.image(width: 320, height: 200, style: .sunrise)))
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(presenter.presentedFrameCount == shown, "Nothing is drawn while locked")
+
+        VNCPresentationPolicy.isPresentationProhibited = { false }
+        session.deviceWasUnlocked()
+        #expect(await waitUntil { showsTheServersPicture(session, server) })
     }
 }
 
@@ -409,4 +1251,19 @@ private struct Pixels {
             && abs(Int(data[offset + 1]) - color.1) <= tolerance
             && abs(Int(data[offset + 2]) - color.2) <= tolerance
     }
+}
+
+private struct UnreadableCredentials: SecretStorage {
+    struct ReadFailure: LocalizedError {
+        var errorDescription: String? { "The keychain could not be read." }
+    }
+
+    var failingKind: CredentialStore.Kind?
+
+    func data(account: String) throws -> Data? {
+        if let failingKind, !account.hasSuffix(".\(failingKind.rawValue)") { return nil }
+        throw ReadFailure()
+    }
+    func set(_ data: Data?, account: String) throws {}
+    func accounts() -> [String] { [] }
 }

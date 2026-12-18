@@ -121,11 +121,11 @@ extension WakeOnLANError: LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .invalidBroadcastAddress(let address):
-            "“\(address)” is not an IPv4 address the wake-up packet can be sent to."
+            String(localized: "“\(address)” is not an IPv4 address the wake-up packet can be sent to.")
         case .socketFailed(let code):
-            "The network could not be used to send the wake-up packet (\(Self.message(for: code)))."
+            String(localized: "The network could not be used to send the wake-up packet (\(Self.message(for: code))).")
         case .sendFailed(let code):
-            "The wake-up packet could not be sent (\(Self.message(for: code)))."
+            String(localized: "The wake-up packet could not be sent (\(Self.message(for: code))).")
         }
     }
 

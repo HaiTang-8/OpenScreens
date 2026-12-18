@@ -69,6 +69,24 @@ public enum MessageWriter: Sendable {
         return data
     }
 
+    /// Serialize a QEMU Extended Key Event (message type 255, subtype 0).
+    ///
+    /// Wire layout: [255] [0] [down-flag UInt16] [keysym UInt32]
+    /// [keycode UInt32] = 12 bytes. The keycode is an XT scan code, with
+    /// 0x80 added for a key whose code is prefixed with 0xE0.
+    public static func writeQEMUExtendedKeyEvent(
+        downFlag: Bool, keysym: UInt32, keycode: UInt32
+    ) -> Data {
+        var data = Data(count: 12)
+        data[0] = 255
+        data[1] = 0
+        data[2] = 0
+        data[3] = downFlag ? 1 : 0
+        writeUInt32(keysym, into: &data, at: 4)
+        writeUInt32(keycode, into: &data, at: 8)
+        return data
+    }
+
     /// Serialize a PointerEvent message (type 5).
     ///
     /// Wire layout: [5] [button-mask] [x UInt16] [y UInt16] = 6 bytes.
@@ -85,7 +103,21 @@ public enum MessageWriter: Sendable {
     ///
     /// Wire layout: [6] [padding×3] [length UInt32] [text bytes] = 8 + length.
     public static func writeClientCutText(_ text: String) -> Data {
-        let textBytes = Data(text.utf8)
+        // The text is Latin-1, as the RFB specification has it and as
+        // servers without the clipboard extension read it: TightVNC and
+        // x11vnc turn UTF-8 here into "Ã©" for "é". What Latin-1 cannot
+        // carry becomes "?".
+        writeClientCutText(bytes: text.data(using: .isoLatin1, allowLossyConversion: true) ?? Data())
+    }
+
+    /// Serialize a ClientCutText message with the text in UTF-8, for a
+    /// server that reads it so: KDE's Desktop Sharing turns Latin-1 "é"
+    /// into "�".
+    public static func writeClientCutText(utf8 text: String) -> Data {
+        writeClientCutText(bytes: Data(text.utf8))
+    }
+
+    private static func writeClientCutText(bytes textBytes: Data) -> Data {
         var data = Data(count: 8 + textBytes.count)
         data[0] = 6
         data[1] = 0  // padding
@@ -259,6 +291,56 @@ public enum MessageWriter: Sendable {
         return data
     }
 
+    /// Serialize a gesture of a Mac's own trackpad. See
+    /// ``AppleTrackpadGesture`` for the layouts.
+    public static func writeAppleTrackpadGesture(_ gesture: AppleTrackpadGesture) -> Data {
+        switch gesture {
+        case .magnify(let amount, let phase, let x, let y):
+            return phasedGesture(
+                subtype: AppleTrackpadGesture.magnifySubtype,
+                amount: amount, phase: phase, x: x, y: y)
+        case .rotate(let degrees, let phase, let x, let y):
+            return phasedGesture(
+                subtype: AppleTrackpadGesture.rotateSubtype,
+                amount: degrees, phase: phase, x: x, y: y)
+        case .smartMagnify(let x, let y):
+            return pointGesture(subtype: AppleTrackpadGesture.smartMagnifySubtype, x: x, y: y)
+        case .lookUp(let x, let y):
+            return pointGesture(subtype: AppleTrackpadGesture.lookUpSubtype, x: x, y: y)
+        }
+    }
+
+    /// Version 2 of a pinch or a turn: 36 bytes.
+    private static func phasedGesture(
+        subtype: UInt16, amount: Double, phase: AppleScrollEvent.Phase, x: UInt16, y: UInt16
+    ) -> Data {
+        var data = Data(count: 36)
+        data[0] = AppleTrackpadGesture.messageType
+        data[1] = 0
+        writeUInt16(32, into: &data, at: 2)
+        writeUInt16(2, into: &data, at: 4)
+        writeUInt16(subtype, into: &data, at: 6)
+        writeUInt64(amount.isFinite ? amount.bitPattern : 0, into: &data, at: 8)
+        writeUInt16(x, into: &data, at: 16)
+        writeUInt16(y, into: &data, at: 18)
+        writeUInt64(UInt64(phase.rawValue), into: &data, at: 20)
+        writeUInt64(AppleTrackpadGesture.gestureMask, into: &data, at: 28)
+        return data
+    }
+
+    /// A gesture that is only a place: 12 bytes.
+    private static func pointGesture(subtype: UInt16, x: UInt16, y: UInt16) -> Data {
+        var data = Data(count: 12)
+        data[0] = AppleTrackpadGesture.messageType
+        data[1] = 0
+        writeUInt16(8, into: &data, at: 2)
+        writeUInt16(1, into: &data, at: 4)
+        writeUInt16(subtype, into: &data, at: 6)
+        writeUInt16(x, into: &data, at: 8)
+        writeUInt16(y, into: &data, at: 10)
+        return data
+    }
+
     /// Serialize the gesture-scroll subtype using its defined wire layout:
     /// three big-endian Float32 deltas, natural direction, phase, gesture mask,
     /// and framebuffer coordinates in a 32-byte type-23 payload.
@@ -349,6 +431,11 @@ public enum MessageWriter: Sendable {
         data[offset + 1] = UInt8((value >> 16) & 0xFF)
         data[offset + 2] = UInt8((value >> 8)  & 0xFF)
         data[offset + 3] = UInt8(value & 0xFF)
+    }
+
+    private static func writeUInt64(_ value: UInt64, into data: inout Data, at offset: Int) {
+        writeUInt32(UInt32(truncatingIfNeeded: value >> 32), into: &data, at: offset)
+        writeUInt32(UInt32(truncatingIfNeeded: value), into: &data, at: offset + 4)
     }
 
     private static func writeInt16(_ value: Int16, into data: inout Data, at offset: Int) {

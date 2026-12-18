@@ -92,8 +92,8 @@ struct ComputerCard: View {
 
     private var accessibilityText: String {
         var parts = [computer.displayName, computer.kind.title, computer.displayAddress]
-        if computer.isFavorite { parts.append("Favorite") }
-        if isLive { parts.append("Connected") }
+        if computer.isFavorite { parts.append(String(localized: "Favorite")) }
+        if isLive { parts.append(String(localized: "Connected")) }
         return parts.joined(separator: ", ")
     }
 }

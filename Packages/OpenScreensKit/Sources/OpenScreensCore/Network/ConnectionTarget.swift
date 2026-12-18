@@ -1,7 +1,7 @@
 import Foundation
 
 /// An address to connect to that did not come from the library: something the
-/// user typed into Quick Connect, or a `vnc://` link they opened.
+/// user typed into Quick Connect, or a `vnc://` or `rdp://` link they opened.
 public struct ConnectionTarget: Hashable, Sendable {
     public var host: String
     public var port: Int
@@ -9,6 +9,7 @@ public struct ConnectionTarget: Hashable, Sendable {
     public var password: String?
     public var name: String?
     public var kind: ComputerKind
+    public var remoteProtocol: ScreenSharingProtocol
     /// Route the connection through an SSH tunnel.
     public var usesSSH: Bool
     public var observeOnly: Bool
@@ -22,6 +23,7 @@ public struct ConnectionTarget: Hashable, Sendable {
         password: String? = nil,
         name: String? = nil,
         kind: ComputerKind = .mac,
+        remoteProtocol: ScreenSharingProtocol = .vnc,
         usesSSH: Bool = false,
         observeOnly: Bool = false,
         origin: ComputerOrigin = .manual
@@ -32,6 +34,7 @@ public struct ConnectionTarget: Hashable, Sendable {
         self.password = password
         self.name = name
         self.kind = kind
+        self.remoteProtocol = remoteProtocol
         self.usesSSH = usesSSH
         self.observeOnly = observeOnly
         self.origin = origin
@@ -40,22 +43,25 @@ public struct ConnectionTarget: Hashable, Sendable {
     /// Schemes OpenScreens registers for.
     public static let urlSchemes: Set<String> = ["vnc", "openscreens", "openscreens-ssh"]
 
+    /// Schemes an address can be typed or pasted with.
+    static let typedSchemes: Set<String> = urlSchemes.union(["rdp"])
+
     // MARK: - Parsing
 
     /// Parses what a person might type into an address field.
     ///
     /// Accepts bare hosts and addresses, `host:port`, `user@host`, bracketed
     /// and bare IPv6, VNC display numbers (`host:1` means port 5901), and full
-    /// `vnc://` URLs.
+    /// `vnc://` and `rdp://` URLs. Port 3389 is Remote Desktop's, and an
+    /// address with it is taken to be one.
     public init?(text: String) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !trimmed.contains(" ") else { return nil }
 
         if let schemeEnd = trimmed.range(of: "://") {
             let scheme = trimmed[..<schemeEnd.lowerBound].lowercased()
-            guard ConnectionTarget.urlSchemes.contains(scheme),
-                  let url = URL(string: trimmed) else { return nil }
-            self.init(url: url)
+            guard let url = URL(string: trimmed) else { return nil }
+            self.init(url: url, schemes: ConnectionTarget.typedSchemes)
             return
         }
 
@@ -74,21 +80,29 @@ public struct ConnectionTarget: Hashable, Sendable {
         }
 
         guard let (host, port) = ConnectionTarget.splitHostAndPort(remainder) else { return nil }
+        let remoteProtocol: ScreenSharingProtocol = port == ScreenSharingProtocol.rdp.defaultPort ? .rdp : .vnc
         self.init(
             host: host,
             port: port ?? Computer.defaultPort,
             username: username.flatMap { $0.isEmpty ? nil : $0 },
-            password: password.flatMap { $0.isEmpty ? nil : $0 })
+            password: password.flatMap { $0.isEmpty ? nil : $0 },
+            kind: remoteProtocol == .rdp ? .windows : .mac,
+            remoteProtocol: remoteProtocol)
     }
 
     /// Parses a connection link.
     ///
     /// `vnc://[user[:password]@]host[:port]` is the conventional form.
-    /// `openscreens://` accepts the same and adds query options:
-    /// `name`, `kind`, `ssh=1`, `observe=1`.
+    /// `openscreens://` accepts the same and adds query options: `name`,
+    /// `kind`, `protocol=rdp`, `ssh=1`, `observe=1`. Only the schemes the app
+    /// registers are links; `rdp://` is an address that can be typed.
     public init?(url: URL) {
+        self.init(url: url, schemes: ConnectionTarget.urlSchemes)
+    }
+
+    private init?(url: URL, schemes: Set<String>) {
         guard let scheme = url.scheme?.lowercased(),
-              ConnectionTarget.urlSchemes.contains(scheme),
+              schemes.contains(scheme),
               let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
               let rawHost = components.host, !rawHost.isEmpty else { return nil }
 
@@ -114,13 +128,20 @@ public struct ConnectionTarget: Hashable, Sendable {
             return value.isEmpty || value == "1" || value == "true" || value == "yes"
         }
 
+        let remoteProtocol: ScreenSharingProtocol = scheme == "rdp"
+            ? .rdp
+            : query["protocol"].flatMap { ScreenSharingProtocol(rawValue: $0.lowercased()) } ?? .vnc
+        let port = remoteProtocol == .rdp
+            ? components.port ?? ScreenSharingProtocol.rdp.defaultPort
+            : components.port.map(ConnectionTarget.normalizedPort) ?? Computer.defaultPort
         self.init(
             host: host,
-            port: components.port.map(ConnectionTarget.normalizedPort) ?? Computer.defaultPort,
+            port: port,
             username: components.user.flatMap { $0.isEmpty ? nil : $0 },
             password: components.password.flatMap { $0.isEmpty ? nil : $0 },
             name: query["name"].flatMap { $0.isEmpty ? nil : $0 },
-            kind: query["kind"].flatMap(ComputerKind.init(rawValue:)) ?? .mac,
+            kind: query["kind"].flatMap(ComputerKind.init(rawValue:)) ?? (remoteProtocol == .rdp ? .windows : .mac),
+            remoteProtocol: remoteProtocol,
             usesSSH: scheme == "openscreens-ssh" || flag("ssh"),
             observeOnly: flag("observe"))
     }
@@ -128,18 +149,40 @@ public struct ConnectionTarget: Hashable, Sendable {
     /// A shareable link for a computer. Never includes a password.
     public static func url(for computer: Computer) -> URL? {
         var components = URLComponents()
-        components.scheme = "vnc"
+        components.scheme = computer.remoteProtocol == .rdp ? "rdp" : "vnc"
         components.host = computer.host.contains(":") ? "[\(computer.host)]" : computer.host
         if let username = computer.username, !username.isEmpty {
-            components.user = username
+            components.percentEncodedUser = escapedUserName(username)
         }
-        if computer.port != Computer.defaultPort {
+        if computer.port != computer.remoteProtocol.defaultPort {
             components.port = computer.port
         }
         return components.url
     }
 
+    /// A user name as a link carries it: everything but letters, digits and
+    /// `-._~` escaped.
+    ///
+    /// It is escaped here and not left to the system, which has changed its
+    /// mind about a colon. The Foundation of macOS 27 escapes one in a user
+    /// name and the one before it leaves it alone, and a link with a colon
+    /// there reads back as a user name and a password.
+    static func escapedUserName(_ name: String) -> String {
+        let plain = CharacterSet(charactersIn:
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+        return name.addingPercentEncoding(withAllowedCharacters: plain) ?? name
+    }
+
     // MARK: - Helpers
+
+    /// Whether an address as typed says which protocol it means, by a
+    /// scheme or a port.
+    public static func namesProtocol(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.contains("://") { return true }
+        let host = trimmed.split(separator: "@").last.map(Substring.init) ?? Substring(trimmed)
+        return splitHostAndPort(host)?.port != nil
+    }
 
     /// VNC convention: small numbers are display numbers, offset from 5900.
     static func normalizedPort(_ value: Int) -> Int {

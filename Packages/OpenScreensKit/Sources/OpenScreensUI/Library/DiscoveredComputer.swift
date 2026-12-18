@@ -11,6 +11,7 @@ struct DiscoveredComputer: Identifiable, Hashable {
     var host: String?
     var port: Int
     var kind: ComputerKind
+    var remoteProtocol: ScreenSharingProtocol
     /// The hardware or system, when the computer says.
     var detail: String?
     /// The symbol for that hardware, when it is more telling than the kind's.
@@ -27,6 +28,8 @@ struct DiscoveredComputer: Identifiable, Hashable {
         host = nearby.host
         port = nearby.port
         kind = nearby.kind
+        // Found by its screen-sharing service, which is VNC.
+        remoteProtocol = .vnc
         detail = nearby.model.flatMap(MacModel.family)
         symbolName = nearby.model.flatMap(MacModel.symbolName) ?? nearby.kind.symbolName
         isOnline = true
@@ -38,8 +41,11 @@ struct DiscoveredComputer: Identifiable, Hashable {
         id = "tailscale:\(device.id)"
         name = device.name
         host = device.preferredHost.isEmpty ? nil : device.preferredHost
-        port = Computer.defaultPort
         kind = device.kind
+        // Windows has Remote Desktop built in; everything else is reached
+        // through its VNC server.
+        remoteProtocol = .suggested(for: device.kind)
+        port = remoteProtocol.defaultPort
         detail = nil
         symbolName = device.kind.symbolName
         isOnline = device.isOnline
@@ -48,13 +54,16 @@ struct DiscoveredComputer: Identifiable, Hashable {
     }
 
     var target: ConnectionTarget? {
-        host.map { ConnectionTarget(host: $0, port: port, name: name, kind: kind, origin: origin) }
+        host.map {
+            ConnectionTarget(
+                host: $0, port: port, name: name, kind: kind, remoteProtocol: remoteProtocol, origin: origin)
+        }
     }
 
     /// What to show under the name.
     var subtitle: String {
-        guard let host else { return "Finding address…" }
-        return port == Computer.defaultPort ? host : "\(host):\(port)"
+        guard let host else { return String(localized: "Finding address…") }
+        return port == remoteProtocol.defaultPort ? host : "\(host):\(port)"
     }
 
     /// A library entry to start from when the user decides to keep it.
@@ -64,6 +73,7 @@ struct DiscoveredComputer: Identifiable, Hashable {
             host: host ?? "",
             port: port,
             kind: kind,
+            remoteProtocol: remoteProtocol,
             settings: kind.isApple ? defaults : ConnectionSettings.defaults(for: kind),
             origin: origin)
     }
@@ -89,7 +99,7 @@ enum MacModel {
             ("iMac", "iMac"),
             ("Macmini", "Mac mini"),
             ("MacPro", "Mac Pro"),
-            ("VirtualMac", "Virtual Mac"),
+            ("VirtualMac", String(localized: "Virtual Mac")),
         ]
         return families.first { identifier.hasPrefix($0.prefix) }?.name
     }

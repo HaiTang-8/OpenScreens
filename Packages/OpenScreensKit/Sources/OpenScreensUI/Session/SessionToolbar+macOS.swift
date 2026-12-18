@@ -181,7 +181,8 @@ struct SessionSettingsSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                ConnectionSettingsForm(settings: $draft, kind: session.computer.kind)
+                ConnectionSettingsForm(
+                    settings: $draft, kind: session.computer.kind, remoteProtocol: session.computer.remoteProtocol)
             }
             .formStyle(.grouped)
             .navigationTitle(session.computer.displayName)
@@ -194,12 +195,15 @@ struct SessionSettingsSheet: View {
                         session.apply(draft)
                         dismiss()
                     }
-                    .disabled(draft == session.settings)
+                    .disabled(draft == session.computer.settings)
                 }
             }
         }
         .frame(minWidth: 500, idealWidth: 540, minHeight: 480, idealHeight: 620)
-        .onAppear { draft = session.settings }
+        // The computer's own settings, as on iPhone and iPad: applying the
+        // ones in force would save what a way of holding a phone had laid
+        // over them as an edit.
+        .onAppear { draft = session.computer.settings }
     }
 }
 

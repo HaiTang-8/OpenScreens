@@ -194,10 +194,10 @@ public final class SSHClient: Sendable {
         timeout: Duration = .seconds(15)
     ) async throws -> SSHClient {
         guard !host.isEmpty else {
-            throw SSHError.connectionFailed("No server address was given.")
+            throw SSHError.connectionFailed(String(localized: "No server address was given."))
         }
         guard (1...65535).contains(port) else {
-            throw SSHError.connectionFailed("\(port) is not a valid port number.")
+            throw SSHError.connectionFailed(String(localized: "\(String(port)) is not a valid port number."))
         }
 
         let timeout = max(TimeAmount(timeout), .seconds(1))
@@ -363,7 +363,8 @@ public final class SSHClient: Sendable {
 
     func openForwardingChannel(toHost host: String, port: Int) async throws -> SSHChannelStream {
         guard !host.isEmpty, (1...65535).contains(port) else {
-            throw SSHError.channelOpenRefused("“\(host):\(port)” is not a valid destination.")
+            throw SSHError.channelOpenRefused(
+                String(localized: "“\(host):\(String(port))” is not a valid destination."))
         }
         // The server is told where the forwarded connection comes from; this
         // end of the SSH connection is the honest answer.

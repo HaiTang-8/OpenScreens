@@ -1,9 +1,12 @@
 #!/usr/bin/env swift
 //
-// Renders the app icon for the read-me, in every appearance the system
-// shows it in.
+// Renders the app icon for the read-me.
 //
-//     swift scripts/render-icon.swift
+//     swift scripts/render-icon.swift [--appearances]
+//
+// With --appearances it also writes icon-appearances.png, the icon in every
+// appearance the system shows it in, side by side. The read-me shows the
+// icon alone, so that one is only drawn when it is asked for.
 //
 // The icon itself is Apps/Shared/AppIcon.icon: three SVG layers and an
 // icon.json that says how they are filled in the light, dark and tinted
@@ -68,29 +71,31 @@ write(try render("Default", size: 512), to: "icon.png")
 
 // The appearances side by side, on something to be seen against: the clear
 // and tinted ones are glass, and glass over nothing shows nothing.
-let renditions = ["Default", "Dark", "TintedDark", "ClearLight"]
-let cell = 256, gap = 40, margin = 48
-let width = margin * 2 + renditions.count * cell + (renditions.count - 1) * gap
-let height = margin * 2 + cell
-let space = CGColorSpace(name: CGColorSpace.sRGB)!
-let context = CGContext(
-    data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: space,
-    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
-let backdrop = CGPath(
-    roundedRect: CGRect(x: 0, y: 0, width: width, height: height),
-    cornerWidth: 44, cornerHeight: 44, transform: nil)
-context.addPath(backdrop)
-context.clip()
-let colours = [
-    CGColor(colorSpace: space, components: [0.36, 0.40, 0.52, 1])!,
-    CGColor(colorSpace: space, components: [0.13, 0.14, 0.20, 1])!,
-] as CFArray
-let gradient = CGGradient(colorsSpace: space, colors: colours, locations: [0, 1])!
-context.drawLinearGradient(
-    gradient, start: CGPoint(x: 0, y: height), end: CGPoint(x: width, y: 0), options: [])
-for (index, rendition) in renditions.enumerated() {
-    let image = try render(rendition, size: cell * 2)
-    context.interpolationQuality = .high
-    context.draw(image, in: CGRect(x: margin + index * (cell + gap), y: margin, width: cell, height: cell))
+if CommandLine.arguments.contains("--appearances") {
+    let renditions = ["Default", "Dark", "TintedDark", "ClearLight"]
+    let cell = 256, gap = 40, margin = 48
+    let width = margin * 2 + renditions.count * cell + (renditions.count - 1) * gap
+    let height = margin * 2 + cell
+    let space = CGColorSpace(name: CGColorSpace.sRGB)!
+    let context = CGContext(
+        data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+    let backdrop = CGPath(
+        roundedRect: CGRect(x: 0, y: 0, width: width, height: height),
+        cornerWidth: 44, cornerHeight: 44, transform: nil)
+    context.addPath(backdrop)
+    context.clip()
+    let colours = [
+        CGColor(colorSpace: space, components: [0.36, 0.40, 0.52, 1])!,
+        CGColor(colorSpace: space, components: [0.13, 0.14, 0.20, 1])!,
+    ] as CFArray
+    let gradient = CGGradient(colorsSpace: space, colors: colours, locations: [0, 1])!
+    context.drawLinearGradient(
+        gradient, start: CGPoint(x: 0, y: height), end: CGPoint(x: width, y: 0), options: [])
+    for (index, rendition) in renditions.enumerated() {
+        let image = try render(rendition, size: cell * 2)
+        context.interpolationQuality = .high
+        context.draw(image, in: CGRect(x: margin + index * (cell + gap), y: margin, width: cell, height: cell))
+    }
+    write(context.makeImage()!, to: "icon-appearances.png")
 }
-write(context.makeImage()!, to: "icon-appearances.png")

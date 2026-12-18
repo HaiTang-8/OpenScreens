@@ -2,7 +2,8 @@ import OpenScreensCore
 import SwiftUI
 
 /// What is shown over the remote screen while a session is not connected:
-/// progress, a credential form, or what went wrong.
+/// progress, a credential form, or what went wrong. Connected to a Mac at
+/// its login window, an offer to log in.
 struct SessionStatusOverlay: View {
     let session: RemoteSession
     let onClose: () -> Void
@@ -13,14 +14,16 @@ struct SessionStatusOverlay: View {
             case .idle, .connecting:
                 ProgressCard(
                     computer: session.computer,
-                    title: "Connecting to \(session.computer.displayName)",
+                    title: String(localized: "Connecting to \(session.computer.displayName)"),
                     detail: session.progressDescription,
                     onCancel: onClose)
             case .reconnecting(let attempt):
                 ProgressCard(
                     computer: session.computer,
-                    title: "Reconnecting…",
-                    detail: attempt > 1 ? "Attempt \(attempt)" : "The connection was interrupted.",
+                    title: String(localized: "Reconnecting…"),
+                    detail: attempt > 1
+                        ? String(localized: "Attempt \(attempt)")
+                        : String(localized: "The connection was interrupted."),
                     onCancel: onClose)
             case .awaitingCredentials(let prompt):
                 CredentialCard(session: session, prompt: prompt, onCancel: onClose)
@@ -33,28 +36,48 @@ struct SessionStatusOverlay: View {
                 } onCancel: {
                     onClose()
                 }
+            case .awaitingSessionChoice(let prompt):
+                SessionChoiceCard(computer: session.computer, prompt: prompt) {
+                    session.answerSessionChoice(.ownSession)
+                } onShare: {
+                    session.answerSessionChoice(.console)
+                } onCancel: {
+                    onClose()
+                }
             case .failed(let message):
                 if session.isWaking {
                     ProgressCard(
                         computer: session.computer,
-                        title: "Waking \(session.computer.displayName)",
-                        detail: "Giving it a moment to wake up…",
+                        title: String(localized: "Waking \(session.computer.displayName)"),
+                        detail: String(localized: "Giving it a moment to wake up…"),
                         onCancel: onClose)
                 } else {
                     FailureCard(
                         computer: session.computer,
+                        title: session.wasEndedRemotely
+                            ? String(localized: "Session Ended")
+                            : String(localized: "Couldn't Connect"),
                         message: message,
                         onWake: session.canWake ? { session.wakeAndRetry() } : nil,
                         onRetry: { session.retry() },
                         onClose: onClose)
                 }
-            case .connected, .ended:
+            case .connected:
+                if session.offersLoginWindowPassword {
+                    LoginWindowCard(computer: session.computer) {
+                        session.logInAtLoginWindow()
+                    } onDecline: {
+                        session.declineLoginWindowPassword()
+                    }
+                }
+            case .ended:
                 EmptyView()
             }
         }
         .frame(maxWidth: 380)
         .padding(24)
         .transition(.scale(scale: 0.96).combined(with: .opacity))
+        .animation(.smooth(duration: 0.28), value: session.offersLoginWindowPassword)
     }
 }
 
@@ -95,7 +118,7 @@ private struct ProgressCard: View {
             HStack(spacing: 10) {
                 ProgressView()
                     .controlSize(.small)
-                Text(detail ?? "Opening connection…")
+                Text(detail ?? String(localized: "Opening connection…"))
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .contentTransition(.opacity)
@@ -114,6 +137,7 @@ private struct ProgressCard: View {
 private struct FailureCard: View {
     @Environment(AppModel.self) private var model
     let computer: Computer
+    let title: String
     let message: String
     /// Sends a Wake-on-LAN packet first, for computers with an address saved.
     var onWake: (() -> Void)?
@@ -124,7 +148,7 @@ private struct FailureCard: View {
         VStack(spacing: 18) {
             CardHeader(
                 computer: computer,
-                title: "Couldn't Connect",
+                title: title,
                 symbolName: "exclamationmark.triangle",
                 tint: .orange)
             Text(message)
@@ -170,6 +194,110 @@ private struct FailureCard: View {
     }
 }
 
+/// Asks which session to connect to on a Mac someone else is using: theirs,
+/// shared, or a separate one for the user.
+struct SessionChoiceCard: View {
+    let computer: Computer
+    let prompt: RemoteSession.SessionChoicePrompt
+    let onLogIn: () -> Void
+    let onShare: () -> Void
+    let onCancel: () -> Void
+
+    var body: some View {
+        VStack(spacing: 16) {
+            CardHeader(
+                computer: computer,
+                title: String(localized: "Someone Is Using This Mac"),
+                symbolName: "person.2")
+
+            Text(explanation)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+
+            VStack(spacing: 10) {
+                Button(action: onLogIn) {
+                    Text("Log In as Yourself").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glassProminent)
+                .keyboardShortcut(.defaultAction)
+                Button(action: onShare) {
+                    Text(shareTitle).frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glass)
+                Button("Cancel", role: .cancel, action: onCancel)
+                    .buttonStyle(.glass)
+                    .keyboardShortcut(.cancelAction)
+            }
+            .controlSize(.large)
+        }
+        .padding(26)
+        .frame(maxWidth: .infinity)
+        .glassPanel()
+    }
+
+    private var shareTitle: String {
+        if let name = prompt.consoleUserName {
+            return String(localized: "Share \(name)'s Screen")
+        }
+        return String(localized: "Share Their Screen")
+    }
+
+    private var explanation: String {
+        if let name = prompt.consoleUserName {
+            return String(localized: "\(name) is logged in to \(computer.displayName). You can share their screen, or log in as yourself in a separate session.")
+        }
+        return String(localized: "Someone is logged in to \(computer.displayName). You can share their screen, or log in as yourself in a separate session.")
+    }
+}
+
+/// Offers to log in to a Mac that is asking for a password, at its login
+/// window or its lock screen: the saved password typed, then Return.
+///
+/// The session goes on underneath, so it has no keyboard shortcuts: Return
+/// and Escape are the remote Mac's, and typing or clicking there puts the
+/// offer away.
+struct LoginWindowCard: View {
+    let computer: Computer
+    let onLogIn: () -> Void
+    let onDecline: () -> Void
+
+    var body: some View {
+        VStack(spacing: 16) {
+            HStack(alignment: .top, spacing: 14) {
+                Image(systemName: "lock")
+                    .font(.system(size: 26, weight: .light))
+                    .foregroundStyle(.tint)
+                    .frame(width: 32)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Log In to \(computer.displayName)?")
+                        .font(.headline)
+                    Text("It's asking for a password. OpenScreens can type the one you signed in with and press Return.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            HStack(spacing: 10) {
+                Button(action: onDecline) {
+                    Text("Not Now").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glass)
+                Button(action: onLogIn) {
+                    Text("Log In").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glassProminent)
+            }
+            .controlSize(.large)
+        }
+        .padding(22)
+        .frame(maxWidth: .infinity)
+        .glassPanel()
+    }
+}
+
 /// Asks the user to vouch for what a server proves its identity with: an
 /// SSH server's key, or a computer's own certificate or key.
 struct HostKeyCard: View {
@@ -179,25 +307,19 @@ struct HostKeyCard: View {
     let onCancel: () -> Void
 
     private var server: String {
-        let usualPort = prompt.subject == .sshServer ? 22 : Computer.defaultPort
-        return prompt.port == usualPort ? prompt.host : "\(prompt.host), port \(prompt.port)"
-    }
-
-    /// What was presented, in a word.
-    private var presented: String {
-        switch prompt.subject {
-        case .sshServer, .serverKey: "key"
-        case .certificate: "certificate"
-        }
+        let usualPort = prompt.subject == .sshServer ? 22 : computer.remoteProtocol.defaultPort
+        return prompt.port == usualPort
+            ? prompt.host
+            : String(localized: "\(prompt.host), port \(String(prompt.port))")
     }
 
     private var title: String {
         switch (prompt.subject, prompt.keyHasChanged) {
-        case (.sshServer, false): "Verify the SSH Server"
-        case (.sshServer, true): "The SSH Server's Key Has Changed"
-        case (_, false): "Verify This Computer"
-        case (.certificate, true): "This Computer's Certificate Has Changed"
-        case (.serverKey, true): "This Computer's Key Has Changed"
+        case (.sshServer, false): String(localized: "Verify the SSH Server")
+        case (.sshServer, true): String(localized: "The SSH Server's Key Has Changed")
+        case (_, false): String(localized: "Verify This Computer")
+        case (.certificate, true): String(localized: "This Computer's Certificate Has Changed")
+        case (.serverKey, true): String(localized: "This Computer's Key Has Changed")
         }
     }
 
@@ -250,22 +372,30 @@ struct HostKeyCard: View {
         .glassPanel()
     }
 
+    /// Each of these is a whole explanation. Put together from the words
+    /// for what was presented and by whom, it could only be said in English.
     private var explanation: String {
         if prompt.keyHasChanged {
-            let subject = prompt.subject == .sshServer ? "the server" : "its screen sharing"
-            return "\(server) is not presenting the \(presented) OpenScreens trusted before. Someone may be intercepting the connection, or \(subject) was set up again. Continue only if you know why the \(presented) changed."
+            switch prompt.subject {
+            case .sshServer:
+                return String(localized: "\(server) is not presenting the key OpenScreens trusted before. Someone may be intercepting the connection, or the server was set up again. Continue only if you know why the key changed.")
+            case .certificate:
+                return String(localized: "\(server) is not presenting the certificate OpenScreens trusted before. Someone may be intercepting the connection, or its screen sharing was set up again. Continue only if you know why the certificate changed.")
+            case .serverKey:
+                return String(localized: "\(server) is not presenting the key OpenScreens trusted before. Someone may be intercepting the connection, or its screen sharing was set up again. Continue only if you know why the key changed.")
+            }
         }
         switch prompt.subject {
         case .sshServer:
-            return "OpenScreens has not connected to \(server) before. To be sure it is the right server, compare this fingerprint with the one the server reports for its \(prompt.keyType) key."
+            return String(localized: "OpenScreens has not connected to \(server) before. To be sure it is the right server, compare this fingerprint with the one the server reports for its \(prompt.keyType) key.")
         case .certificate:
-            return "\(server) encrypts the connection with a certificate of its own, which no authority has signed. To be sure it is the right computer, compare this with the certificate's SHA-256 fingerprint there."
+            return String(localized: "\(server) encrypts the connection with a certificate of its own, which no authority has signed. To be sure it is the right computer, compare this with the certificate's SHA-256 fingerprint there.")
         case .serverKey:
-            return "\(server) encrypts the connection with a key of its own. To be sure it is the right computer, compare this signature with the one its VNC server shows."
+            return String(localized: "\(server) encrypts the connection with a key of its own. To be sure it is the right computer, compare this signature with the one its VNC server shows.")
         }
     }
 
-    private func fingerprint(_ label: String, _ value: String) -> some View {
+    private func fingerprint(_ label: LocalizedStringKey, _ value: String) -> some View {
         // A key's short signature is what there is to compare. The digest
         // that follows it in brackets is what the key is held to, and is
         // shown smaller, for whoever wants it.
@@ -322,10 +452,12 @@ private struct CredentialCard: View {
 
     private var title: String {
         guard isForTunnel else {
-            return "Sign In to \(session.computer.displayName)"
+            return String(localized: "Sign In to \(session.computer.displayName)")
         }
         let server = session.computer.ssh.host.trimmingCharacters(in: .whitespaces)
-        return server.isEmpty ? "Sign In to the Secure Tunnel" : "Sign In to \(server)"
+        return server.isEmpty
+            ? String(localized: "Sign In to the Secure Tunnel")
+            : String(localized: "Sign In to \(server)")
     }
 
     var body: some View {

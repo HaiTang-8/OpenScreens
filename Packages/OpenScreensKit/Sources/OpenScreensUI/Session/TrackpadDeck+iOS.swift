@@ -37,7 +37,7 @@ struct TrackpadDeck: View {
             }
             .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
 
-            DeckSurface(bridge: bridge)
+            DeckSurface(session: session)
                 .overlay {
                     Image(systemName: "hand.point.up.left")
                         .font(.system(size: 30, weight: .ultraLight))
@@ -70,11 +70,15 @@ struct TrackpadDeck: View {
 }
 
 private struct DeckButton: View {
-    let title: String
+    let title: LocalizedStringKey
     let action: () -> Void
+    @State private var feedbackCount = 0
 
     var body: some View {
-        Button(action: action) {
+        Button {
+            feedbackCount += 1
+            action()
+        } label: {
             Text(title)
                 .font(.callout.weight(.medium))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -82,130 +86,19 @@ private struct DeckButton: View {
         }
         .buttonStyle(.plain)
         .background(.quaternary, in: .rect(cornerRadius: 14, style: .continuous))
-        .sensoryFeedback(.impact(weight: .light), trigger: UUID())
+        .sensoryFeedback(.impact(weight: .light), trigger: feedbackCount)
     }
 }
 
-/// The touch-sensitive area of the deck.
+/// The touch-sensitive area of the deck: a Mac's trackpad. See
+/// ``TrackpadSurfaceView``.
 private struct DeckSurface: UIViewRepresentable {
-    let bridge: CanvasBridge
+    let session: RemoteSession
 
-    func makeUIView(context: Context) -> DeckSurfaceView {
-        DeckSurfaceView(bridge: bridge)
+    func makeUIView(context: Context) -> TrackpadSurfaceView {
+        TrackpadSurfaceView(session: session)
     }
 
-    func updateUIView(_ view: DeckSurfaceView, context: Context) {}
-}
-
-final class DeckSurfaceView: UIView {
-    private let bridge: CanvasBridge
-    private var lastPoint = CGPoint.zero
-    private var lastTime: CFTimeInterval = 0
-    private var isDragging = false
-
-    init(bridge: CanvasBridge) {
-        self.bridge = bridge
-        super.init(frame: .zero)
-        isMultipleTouchEnabled = true
-        backgroundColor = .clear
-
-        let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap))
-        addGestureRecognizer(tap)
-
-        let twoFingerTap = UITapGestureRecognizer(target: self, action: #selector(handleTwoFingerTap))
-        twoFingerTap.numberOfTouchesRequired = 2
-        addGestureRecognizer(twoFingerTap)
-
-        let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
-        pan.maximumNumberOfTouches = 1
-        addGestureRecognizer(pan)
-
-        let scroll = UIPanGestureRecognizer(target: self, action: #selector(handleScroll(_:)))
-        scroll.minimumNumberOfTouches = 2
-        scroll.maximumNumberOfTouches = 2
-        addGestureRecognizer(scroll)
-
-        // Tap, then press and move: drag with the button held.
-        let drag = UILongPressGestureRecognizer(target: self, action: #selector(handleDrag(_:)))
-        drag.numberOfTapsRequired = 1
-        drag.minimumPressDuration = 0.06
-        addGestureRecognizer(drag)
-
-        let hold = UILongPressGestureRecognizer(target: self, action: #selector(handleDrag(_:)))
-        hold.minimumPressDuration = 0.35
-        hold.allowableMovement = 10
-        addGestureRecognizer(hold)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    @objc private func handleTap() {
-        bridge.deckClicked(.left)
-    }
-
-    @objc private func handleTwoFingerTap() {
-        bridge.deckClicked(.right)
-    }
-
-    private func track(_ point: CGPoint, began: Bool) {
-        let now = CACurrentMediaTime()
-        if began {
-            bridge.noteWorkOnRemoteScreen()
-        } else {
-            bridge.deckMoved(
-                by: CGSize(width: point.x - lastPoint.x, height: point.y - lastPoint.y),
-                interval: now - lastTime)
-        }
-        lastPoint = point
-        lastTime = now
-    }
-
-    @objc private func handlePan(_ recognizer: UIPanGestureRecognizer) {
-        guard !isDragging else { return }
-        switch recognizer.state {
-        case .began: track(recognizer.location(in: self), began: true)
-        case .changed: track(recognizer.location(in: self), began: false)
-        default: break
-        }
-    }
-
-    @objc private func handleDrag(_ recognizer: UILongPressGestureRecognizer) {
-        switch recognizer.state {
-        case .began:
-            isDragging = true
-            track(recognizer.location(in: self), began: true)
-            bridge.deckDrag(began: true)
-        case .changed:
-            track(recognizer.location(in: self), began: false)
-        case .ended, .cancelled, .failed:
-            guard isDragging else { return }
-            isDragging = false
-            bridge.deckDrag(began: false)
-        default:
-            break
-        }
-    }
-
-    @objc private func handleScroll(_ recognizer: UIPanGestureRecognizer) {
-        switch recognizer.state {
-        case .began:
-            recognizer.setTranslation(.zero, in: self)
-            bridge.noteWorkOnRemoteScreen()
-            bridge.deckScrolled(by: .zero, phase: .began)
-        case .changed:
-            let translation = recognizer.translation(in: self)
-            recognizer.setTranslation(.zero, in: self)
-            bridge.deckScrolled(by: CGSize(width: translation.x, height: translation.y), phase: .changed)
-        case .ended:
-            bridge.deckScrolled(by: .zero, phase: .ended)
-        case .cancelled, .failed:
-            bridge.deckScrolled(by: .zero, phase: .cancelled)
-        default:
-            break
-        }
-    }
+    func updateUIView(_ view: TrackpadSurfaceView, context: Context) {}
 }
 #endif

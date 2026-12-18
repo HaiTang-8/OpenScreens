@@ -27,6 +27,9 @@ public enum Encoding: Sendable, Equatable, Hashable {
     case extendedDesktopSize
     /// Clipboard data beyond Latin-1 text: rich text, HTML and images.
     case extendedClipboard
+    /// QEMU's: the client can send keys by their XT scan code. The server
+    /// acknowledges it with an empty rectangle of this encoding.
+    case qemuExtendedKeyEvent
 
     // MARK: - Apple encodings
 
@@ -66,6 +69,7 @@ public enum Encoding: Sendable, Equatable, Hashable {
         case .desktopSize:          return -223
         case .extendedDesktopSize:  return -308
         case .extendedClipboard:    return -1063131698
+        case .qemuExtendedKeyEvent: return -258
         case .appleJPEG:            return -1000
         case .apple1:               return -261
         case .appleMultiVariantScreenshare: return 1011
@@ -96,6 +100,7 @@ public enum Encoding: Sendable, Equatable, Hashable {
         case -223:  self = .desktopSize
         case -308:  self = .extendedDesktopSize
         case -1063131698: self = .extendedClipboard
+        case -258:  self = .qemuExtendedKeyEvent
         case -1000: self = .appleJPEG
         case -261:  self = .apple1
         case 1002:  self = .appleSubZlibThousands
@@ -182,6 +187,7 @@ public enum Encoding: Sendable, Equatable, Hashable {
         case .desktopSize:          return "DesktopSize"
         case .extendedDesktopSize:  return "ExtendedDesktopSize"
         case .extendedClipboard:    return "ExtendedClipboard"
+        case .qemuExtendedKeyEvent: return "QEMU Extended Key Event"
         case .appleJPEG:            return "Apple JPEG"
         case .apple1:               return "Apple Extension"
         case .appleMultiVariantScreenshare: return "Apple Adaptive DCT"

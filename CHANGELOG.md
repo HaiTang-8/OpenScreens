@@ -3,6 +3,398 @@
 Notable changes to OpenScreens. Versions follow
 [Semantic Versioning](https://semver.org).
 
+## 1.6.6
+
+- **⌘Tab and ⌘Space on the remote computer.** Send System Shortcuts sends
+  ⌘Q, ⌘W and the like to the remote computer while the pointer is over its
+  screen, but ⌘Tab, ⌘Space, Mission Control and the other shortcuts macOS
+  keeps for itself stayed on your Mac. On a Mac, a computer's Keyboard
+  settings now have Include ⌘Tab and ⌘Space under it. Turned on, those go
+  to the remote computer too, on the same terms. Move the pointer off the
+  remote screen, or switch to another window or app, and they work on your
+  Mac again; if OpenScreens quits, even unexpectedly, your Mac has them
+  back. It is off until you turn it on. Tried on macOS 27. An iPad keeps
+  these shortcuts for itself. This follows djholt's #27.
+- **Full screen is all remote screen.** In full screen a session window
+  kept its title and toolbar, and the remote screen lost a strip at the top.
+  They now go away with the menu bar and come back when you move the pointer
+  to the top of the screen. To keep them, choose View > Always Show Toolbar
+  in Full Screen. This follows V55555V's #28.
+- **Choose which of a Mac's displays to show.** In Standard and Full
+  Quality, One Display showed a Mac's main display, the one with the menu
+  bar, and no other. The Display menu (on a Mac, Remote > Display) now lists
+  the Mac's displays by where they are, with their sizes — Main Display and
+  Bottom Display, say — and shows the one you pick. OpenScreens remembers
+  the choice for that computer; if the display is gone, the main one is
+  shown. So an iPad can show a MacBook's external display on its own. High
+  Performance shows the main display, or a display made for the session, as
+  before. This follows Kh05ifr4nD's #29.
+- **Fewer paste prompts on iPhone and iPad.** With the clipboard shared,
+  OpenScreens read your device's clipboard when it changed and each time you
+  came back to the app, and the system can ask before each read of what
+  another app copied: coming back to OpenScreens could ask again and again.
+  It now reads only when there is something it could send, and after Don't
+  Allow it stops asking for the rest of the connection; Send Clipboard asks
+  again. To never be asked, set Paste from Other Apps to Allow on
+  OpenScreens' page in the Settings app. Kh05ifr4nD reported this in #30,
+  where inside LiveContainer the prompt stopped responding.
+- **A clean picture on a Mac's other displays in Standard.** Standard could
+  show diagonal corruption on a Mac's external display while its built-in
+  display stayed clear. When the Mac copied part of the screen from a spot
+  between the 8-pixel tiles OpenScreens decodes, a later refresh of that
+  copy took its pixels from the wrong place. Kh05ifr4nD found the cause and
+  fixed it in #31, with a test that tries every such spot.
+- **OpenScreens is now under the GPL.** From this version OpenScreens is
+  under the GNU General Public License, version 3 or (at your option) any
+  later version, where it was under the MIT License. It stays free and open
+  source: anyone can use it, change it and pass it on, and whatever is built
+  from it is passed on with its source, under the same terms. Releases up to
+  1.6.5 remain under the MIT License, and NOTICE.md lists the parts that
+  stay under it.
+
+## 1.6.5
+
+- **Log in at a Mac's lock screen.** Offer to Type the Password at the
+  Login Window, on for every Mac unless you turned it off, never offered
+  anything: OpenScreens noticed a Mac's login window or lock screen and
+  kept it to itself. Now a card comes up over the session. Log In types the
+  password you signed in with and presses Return; Not Now puts the card
+  away, and so does clicking or typing on the Mac. It comes up when you
+  signed in with an account, on a screen of your own: sharing someone
+  else's, it would be their password the Mac asks for. A Mac's lock screen
+  shows its password field only once it is woken, and until then only its
+  clock, so OpenScreens looks again after the first click or key press.
+  Tried on a Mac mini with macOS 27 locked with Control-Command-Q, in
+  Standard and in High Performance with the desktop sized to fit: the card
+  came up and the Mac unlocked, in Standard also once the lock screen had
+  gone back to showing only its clock.
+- **Waiting for someone to share their screen.** On a Mac someone else is
+  using, choosing to share their screen can have the Mac ask them first,
+  and OpenScreens now says so while it waits: "Waiting for Ayşe to share
+  their screen…". The Mac waits for their answer as long as you do. If they
+  say no, the connection ends there, saying so, instead of reconnecting and
+  asking them again. What the Mac sends for a no could not be tried: its
+  question ignores clicks that come through screen sharing. Its question
+  also names your device now, where it said "rootshell": "A guest user
+  connecting from address Ayşe's MacBook Pro is requesting permission to
+  share your screen." This follows zlangbert's #26.
+
+## 1.6.4
+
+- **KDE's Desktop Sharing.** Text typed into krfb, KDE's VNC server, from
+  the iPhone's and iPad's on-screen keyboard, with Type Text or as the saved
+  password came out without Shift: "Typed_By" as "typed-by", "%" as "5".
+  krfb presses the key a character is on and never Shift, where most servers
+  press it themselves; a keyboard's own Shift always went through. For a
+  krfb desktop OpenScreens now presses Shift around the typed characters
+  that need it on a US keyboard, and around capital letters such as "Ç" and
+  "Ü"; keys pressed on a keyboard go as they did. Clipboard text goes to it
+  as UTF-8, which is how krfb reads it: "ç" used to arrive as "�". krfb
+  25.04 on an X11 desktop is now part of the lab and passes every test there
+  but resizing, which it does not do. Text copied on a krfb desktop arrives
+  whole only in ASCII, because krfb cuts anything else short; what does
+  arrive whole is kept.
+
+## 1.6.3
+
+- **Type Password types the password, and only that.** It used to click
+  the middle of the remote screen, select what the field there held and
+  delete it, type the password and press Return: the way into a Mac's login
+  window, whose password field is there. Anywhere else the click could land
+  on another field or behind a dialog, so the password went somewhere else
+  or nowhere, and in a document Select All and Delete took the text with
+  them. In High Performance with the desktop sized to fit, it also waited
+  for a login window, and outside one never typed at all. Now it types the
+  password's keys where the cursor is, straight away, and leaves Return to
+  you. Tried against every server in the lab that has a password, typing
+  into a terminal that takes every key as it comes: the password arrived,
+  and nothing else. Reported by djholt in #24.
+- **A Mac someone else is using.** From zlangbert, who reported it in #25
+  and fixed it in #26: signing in with your own account to a Mac where
+  another account is logged in failed in High Performance every time, with
+  a protocol error. Such a Mac asks the
+  viewer which session it wants, and OpenScreens now answers, putting the
+  question to you as Apple's Screen Sharing does: share their screen, or
+  log in as yourself in a session of your own beside theirs, which goes on
+  undisturbed. The answer holds for the connection's own reconnects. Logging
+  out of a session of your own ends the connection as Session Ended instead
+  of logging you straight back in. Its author tried it from an iPad against
+  a Mac Studio with another account at the console.
+- **Screen previews stay inside their cards.** From josepilar's #23: a
+  saved screen preview of a different shape from its card, an ultrawide
+  display's or one held upright, made the card wider or taller than its
+  column and pushed it over its neighbours. The preview is now cropped to
+  the card, which keeps its size.
+- **Night Shift after a High Performance session sized to fit.** For that
+  session macOS takes the Mac's own display offline, and when it comes back
+  Night Shift is not applied to it again: seen in the logs of the test Mac,
+  and reported as a lost tint by FLX-MH in #9. The read-me's known limits
+  say so, with the way round it: Remote Display keeps the Mac's display, and
+  its Night Shift and sound with it.
+
+## 1.6.2
+
+- **Windows as you want it, PC by PC.** A Windows PC's settings have a
+  Windows Look section: Desktop Wallpaper, Window Contents While Dragging,
+  Animations, Visual Styles and Font Smoothing, each on or off on its own
+  and all on to begin with, as before. What is left out is not drawn or
+  sent: in the first 10 seconds of a session to a 1280 × 800 Windows 11
+  desktop, 0.3 MB arrived with all of them off, against 6.7 to 8.2 MB with
+  all of them on. Windows Scale sets how large Windows draws text and apps:
+  100% to 200%, as Windows offers them, or any percent up to 500%, and a new
+  one is taken in the session, without reconnecting. With Fit This Display,
+  Full Resolution gives Windows every pixel of the screen and has it draw
+  that much larger, so text is drawn sharp instead of scaled up: on an
+  iPhone 18 Pro in the Simulator, a 2160 × 4362 desktop at 300%, the same
+  size as before. Tried from the Mac app and the iPhone Simulator against a
+  Windows 11 virtual machine. Asked for by choodique in #22.
+- **An upload outlives a dropped connection.** From anatoly505's #20: a file
+  being copied to a Mac when the connection drops waits for the session to
+  come back and is copied again from the start, where it used to fail with
+  "The connection closed." A file begun before the drop may then be there
+  twice, one of them incomplete, and the transfer says so. Messages on a
+  High Performance session's encrypted channel are now written in the order
+  they were encrypted, one at a time, so a pointer moving while a file is
+  copied cannot put them out of order, and one too long for a record is
+  split instead of refused. Its author tried it on their Macs. Here, a
+  40 MB file copied to the test Mac in High Performance arrived whole; a
+  connection dropped in the middle of a copy was tried only by the tests.
+- **A download makes only the links it brought with it.** From the same
+  pull request: a symbolic link in a downloaded folder is made only if it
+  points inside what was downloaded. One to an absolute path, or one that
+  climbs out, through another link or not, is left out.
+- **⌘V pastes what you just copied.** From anatoly505's #21, on the Mac:
+  ⌘V sends this Mac's clipboard ahead of the key, so a copy made a moment
+  before, or before the session connected, is the one pasted. ⌘C, ⌘V, ⌘X,
+  ⌘A and ⌘Z go to the remote screen even with the pointer outside it or
+  system shortcuts not captured, read by the letter the keyboard layout
+  types, as the Mac's menus read them, so ⌘K on Dvorak is not taken for
+  ⌘V. A copy made on the remote computer and pasted there is not replaced
+  by this Mac's older clipboard on the way.
+- **A link asks before it connects.** An `openscreens://` link, or any
+  other way in from outside the app, names the computer it wants and says
+  whether it is in the library, whose saved settings and password are then
+  used, before anything is connected to. A link opened while the app is
+  locked waits for it to be unlocked, and is forgotten if it is not.
+- **Where a Mac's sound goes in High Performance.** With the desktop sized
+  to fit, the Mac sends its sound to the device and its own speakers are
+  silent until the session ends, even with its sound turned off in the app:
+  macOS does that, and refuses the video without a receiver for its sound.
+  With Remote Display it keeps its sound. Measured on the test Mac; the
+  sound settings and the read-me now say so. Asked about by zwpaper in #19.
+
+## 1.6.1
+
+- **A star, if OpenScreens is useful to you.** The app is free, and a star
+  on GitHub is how other people find it. Once a few sessions have been
+  worked in, a card at the foot of the library asks for one: at most
+  twice, only ever in the library, and never in the way of anything. The
+  sessions are counted on the device and nothing is sent; whether a star
+  was given is not looked up.
+- **Who makes it.** Settings, and the Help menu on the Mac, say who makes
+  OpenScreens and where to follow what comes next: GitHub, X and LinkedIn.
+
+## 1.6.0
+
+- **The trackpad is a Mac's trackpad.** The trackpad under the picture,
+  the lower half of an iPhone Duo stood up as a laptop, and the phone
+  itself with a display on its cable now read every finger in one place,
+  the way a Mac's trackpad does, and a gesture stays what it started as.
+  Two fingers that start a scroll keep scrolling however far they drift
+  apart, the finger that leaves the glass last moves nothing, and a scroll
+  let go while moving coasts on the deck under the picture too, where it
+  used to stop dead. A pinch is the Mac's own pinch to zoom and two fingers
+  turning are its own rotate, sent as Apple's Screen Sharing sends them,
+  instead of ⌘+ and ⌘− a step at a time; a three-finger tap is its own Look
+  Up. Sent to a Mac with macOS 27.2, a pinch zoomed a picture in Preview
+  around the pointer, as far as the fingers had spread, and a three-finger
+  tap looked up a word in TextEdit. Mission Control, App Exposé and Spaces
+  have no message of their own and are still sent as their keys. Macs with
+  other versions of macOS were not tried; one that drops these gestures
+  does nothing with a pinch, where it used to get ⌘+.
+- **An iPad's trackpad pinches and turns on the Mac too.** With a Magic
+  Keyboard, a pinch or a turn on its trackpad goes to the Mac; on the
+  screen itself a pinch still zooms the picture. Not tried on an iPad.
+- **Two fingers on the picture decide once.** On the screen itself, two
+  fingers zoomed the picture as soon as they had spread 7%, before a
+  scroll had gone 10 points, so a scroll that drifted turned into a zoom.
+  They now do whichever their movement is mostly made of, and keep doing
+  it. The last finger of a scroll no longer stops the page coasting or
+  moves the pointer.
+- **A lost packet no longer holds up the pictures after it.** In 1.5.3 the
+  picture standing in for a lost one gave no picture of its own, and the
+  pictures after it waited for it, up to a tenth of a second, then came
+  together. With one packet in 500 lost on purpose, measured on the
+  display: 1.5.3 showed 35 of the Mac's 50 pictures a second, 67 to 82
+  pairs a run arriving together; 1.6.0 puts 45 to 46 on the screen, and
+  the clumps are gone, 3 to 6 pairs. What 1.5.3 said needs correcting: at
+  that rate of loss the moving part of the picture is damaged, in both,
+  until the Mac redraws it.
+- **The statistics say when a session goes through Tailscale.** A Mac
+  saved from the Tailscale list is reached through Tailscale even at home,
+  and on an iPhone every packet of the picture then passes through
+  Tailscale's network extension. On the same network, the same Mac from
+  the Nearby list is reached directly.
+- **ProMotion displays refresh at 120 Hz while the picture moves**, and
+  slow down again when it stands still. At 60 Hz a Mac's 50 pictures a
+  second cannot be shown evenly; at 120 Hz each lands within 8 ms of its
+  time. Not measured: there was no iPhone or iPad at hand.
+
+## 1.5.3
+
+- **High Performance keeps moving on Wi-Fi.** A Mac never sends a lost
+  packet again, and does not answer a request for a key frame. A packet
+  lost on the way made the app wait 300 ms for it and then show a dozen
+  pictures at once, so a network that loses one packet in five hundred
+  made a moving picture look like a slide show. Worse, the picture the
+  packet belonged to was gone, and a Mac's hardware decoder makes nothing
+  from a picture made from a missing one: the screen stopped and did not
+  move again. A lost picture now has the picture before it stand in for
+  it, on a Mac, an iPhone and an iPad, the pictures after it are decoded as
+  they come, and a missing packet is waited for 20 ms. With one packet in
+  five hundred dropped on purpose, the Mac app showed 26 of the Mac's 30
+  pictures a second where it showed none, and one in a hundred still left
+  16.
+
+## 1.5.2
+
+- **Capitals typed over Remote Desktop no longer bring up Sticky Keys.**
+  Each capital or symbol typed with Shift sent Shift to Windows as well,
+  and five of them with nothing but characters between made Windows offer
+  to turn Sticky Keys on; its dialog took the keys typed after it. Shift
+  and AltGr now go to Windows only with a key or a click that needs them,
+  such as Shift and an arrow to select.
+- **OpenScreens for Linux, as a preview.** The Remote Desktop client of
+  these apps, in a GTK 4 window: Windows PCs, with the desktop made the size
+  of the window, the clipboard both ways and the PC's certificate checked
+  as the other apps check it. It is a download beside the Mac app's on the
+  project's releases. VNC and Macs are not in it yet.
+
+## 1.5.1
+
+- **The console of a virtual machine takes keys by their place.** QEMU's
+  own VNC server, which Proxmox, libvirt and virt-manager show as a virtual
+  machine's console, now gets each key of a hardware keyboard as a keyboard
+  plugged into the machine would send it, and the machine's keyboard layout
+  decides what it types. Text typed from the on-screen keyboard keeps its
+  symbols: `!` used to arrive as `1`, `@` as `2` and `:` as `;`.
+- **Typing into Windows through TightVNC and UltraVNC comes out as typed.**
+  Text typed in one go, from the on-screen keyboard's suggestions or Type
+  Text, came out with capitals made small and the key after `;` or `.`
+  missing, and letters such as `ş` or `ü` took one another's place.
+  UltraVNC never got `é`, `ü` or `ß` at all. They now arrive as typed, a
+  little more slowly.
+- **Copied text with accents survives a VNC server without the clipboard
+  extension**, such as TightVNC: `é` used to arrive as `Ã©`. Windows' curly
+  quotes, dashes and euro sign come back from TightVNC as themselves, and
+  what such a clipboard has no room for becomes `?`.
+- **The saved password, typed into a sign-in screen from the session's
+  controls,** first selects what the field holds with Control-A on a
+  computer that is not a Mac. It pressed the Windows key and A, which opens
+  Quick Settings on Windows 11.
+- TurboVNC joins TigerVNC, x11vnc and wayvnc in the lab every session is
+  tested against, and TightVNC, UltraVNC and QEMU's console were tried
+  against Windows 11.
+
+## 1.5.0
+
+- **Windows, over Remote Desktop.** OpenScreens now speaks Remote Desktop,
+  the protocol built into Windows, beside VNC, so a Windows PC needs
+  nothing installed on it. A Windows PC added to the library starts with
+  **Connect With** set to Remote Desktop, a Windows device in your
+  tailnet is offered that way, and in Quick Connect an `rdp://` address or
+  one with port 3389 is one. Sign-in is with Network Level Authentication,
+  as Windows asks, and the certificate the PC made for itself is shown the
+  first time, as an SSH key is. The picture comes without loss and the
+  pointer with its own shape and shadow; the desktop is made the size of
+  the window, phone or tablet, and again whenever that changes; text
+  copied on either side can be pasted on the other. What the keyboard
+  types arrives as typed whatever the PC's keyboard layout, and shortcuts
+  with Ctrl, Alt or the Windows key are keys; **Key Positions** sends every
+  key by its place instead. Tested against Windows 11 from the Mac, iPhone
+  and iPad apps. Not there yet: sound, a second display, files, and
+  servers that want Remote Desktop licensing, a gateway or a broker.
+- **A session ended on purpose at the other end says why, and stays
+  ended.** Over Remote Desktop, signing out of Windows or another device
+  taking the session over is shown as that, and the app no longer
+  connects again by itself.
+
+## 1.4.1
+
+- **In Simplified Chinese.** The apps follow the system's language, and
+  VNC, SSH, Tailscale and the names of the three modes stay as they are.
+- **An iPhone Duo stood up like a laptop is one.** The half lying down is
+  a MacBook's keyboard and trackpad, each key held for as long as it is
+  touched, so ⌘ under one finger and C under another is ⌘C, and the
+  desktop is made for the half standing up. A Duo half open used to get
+  the trackpad deck held on its side, like a book, and not stood up.
+- **A session in Picture in Picture on iPhone and iPad.** The window shows
+  the session's own picture as it is drawn, and opens on demand from the
+  session's controls or by itself on leaving the app, as a computer's
+  settings say. A session runs on in the background only while its window
+  is up.
+- **A display plugged into an iPhone or iPad takes the desktop** on
+  iOS 27, at the display's size, and the phone becomes its trackpad and
+  keyboard.
+- **A folding phone can keep its own answers for each way it is held**:
+  touch or trackpad, the size of the desktop, and the trackpad deck,
+  under Folding in a computer's settings.
+- **Three fingers can do on a Mac what they do on its trackpad**: Mission
+  Control, App Exposé and Spaces, when Three-Finger Swipes is set to Mac
+  Gestures.
+- **A mouse wheel scrolls a Mac as far as it would at home.** However fast
+  a wheel was turned, a Mac moved a point for each of its clicks, and no
+  more than eight for one turn. It is now sent the wheel's own lines and
+  points and scrolls as it does for a wheel plugged into it, sideways too
+  for a wheel that tilts. On Windows, Linux and Raspberry Pi a button that
+  is held stays down while the wheel turns.
+- **Signing in to a Mac no longer fails once in a few hundred tries.** One
+  of the ways a Mac is signed in to, used when it offers nothing newer,
+  refused the right password about one time in 256.
+- **On iPad the floating keyboard no longer covers the pointer.** The
+  picture slides out from under it, as it already did for the docked one.
+- **A quick connection's password stays out of the keychain.** It is kept
+  for the session only, so Retry does not ask again, and it is saved only
+  if the computer is saved to the library. A saved password the keychain
+  will not give up is now said in the sign-in prompt, and no longer looks
+  like no password was saved.
+- A computer that does not answer is said to be one, and no longer shows
+  an error from deep inside the app.
+- On iPhone and iPad the keys of the trackpad deck tap when they are
+  pressed, and no longer whenever the deck is drawn again.
+- A computer's link is right when its user name has a colon in it.
+- Tags typed with a Chinese or Japanese comma are separate tags.
+
+## 1.4.0
+
+A release about speed, measured on the glass: which frames the display
+shows and when, read off the display itself.
+[docs/PERFORMANCE.md](docs/PERFORMANCE.md) has the figures, how they were
+got and what was not measured, and the bench that got them is in the
+repository for anyone to run.
+
+- **Standard shows whole frames, and nearly all of them.** A Mac sends a
+  frame of Standard in pieces, and the picture used to be shown in the
+  middle of them. On a still desktop more than a third of what the display
+  showed was the top of one frame over the bottom of another, and four
+  frames in ten never reached it. A frame is now shown when all of it has
+  arrived: 95 to 99% of the frames reach the screen, where Apple's Screen
+  Sharing, measured the same way on the same Mac, shows 84 to 94%.
+- **Standard takes half the processor it did**, and less: 30% of a core for
+  a still desktop of 3440 by 1440 where it was 73%, and 47% for scrolling
+  where it was 98%. Only what changed is drawn, and not on the main thread.
+  Windows, Linux and Raspberry Pi desktops are drawn the same way.
+- **High Performance takes less than half the processor it did**: 19 to 22%
+  of a core for that desktop at fifty frames a second, where it was 48 to
+  53%. A decoded picture goes to the screen as it is, where it used to be
+  drawn twice more on the way.
+- **High Performance shows the Mac's own colours.** Everything that was not
+  grey came out more vivid than the Mac shows it, and most of all on a
+  display that shows more than sRGB. An orange of 200, 100, 50 was shown as
+  215, 91, 29, and is now within 2 of what the Mac's own screen shows.
+- **The frames a second in the statistics are the pictures shown.** In
+  Standard they were the messages a frame arrives in, and read 550.
+
 ## 1.3.0
 
 - **The Mac app updates itself.** A new version is announced at the top of

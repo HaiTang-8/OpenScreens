@@ -211,6 +211,29 @@ struct HardwareKeyboardStandardTests {
         #expect(keyboard.modifierChanged(.leftOption, isDown: false).isEmpty)
     }
 
+    /// Over Remote Desktop every key carries its place, so a shortcut can
+    /// be sent as the key there; the keysym still says what it types.
+    @Test func remoteDesktopIsToldWhereEachKeyIs() {
+        var keyboard = HardwareKeyboard(configuration: .init(
+            remoteIsMac: false, takesKeyCodes: true, attachesKeyCodes: true,
+            convention: .standard))
+        // An AZERTY 'a' is where a US keyboard has 'q'.
+        #expect(keyboard.keyDown(letter("a", key: 12, code: 0x0C)) == [down(keysym("a"), code: 0x0C)])
+        #expect(keyboard.keyUp(key: 12) == [up(keysym("a"), code: 0x0C)])
+        // Option still types a symbol, and the place goes with it.
+        #expect(keyboard.modifierChanged(.leftOption, isDown: true).isEmpty)
+        #expect(keyboard.keyDown(letter("q", key: 13, code: 0x0C, option: "@")) == [down(keysym("@"), code: 0x0C)])
+    }
+
+    @Test func keyPositionsOverRemoteDesktopSendEveryKeyByItsPlace() {
+        var keyboard = HardwareKeyboard(configuration: .init(
+            remoteIsMac: false, takesKeyCodes: true, attachesKeyCodes: true, mode: .keystrokes,
+            convention: .standard))
+        // Option is Alt at once, and goes as the key in its place.
+        #expect(keyboard.modifierChanged(.leftOption, isDown: true) == [down(Keysym.altLeft, code: 58)])
+        #expect(keyboard.keyDown(letter("a", code: 0x00)).last?.keyCode == 0x00)
+    }
+
     @Test func theEuroSignIsTypedToo() {
         var keyboard = keyboard()
         _ = keyboard.modifierChanged(.rightOption, isDown: true)

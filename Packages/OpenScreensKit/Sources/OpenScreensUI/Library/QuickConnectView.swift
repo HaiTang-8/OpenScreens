@@ -12,7 +12,16 @@ struct QuickConnectView: View {
 
     private var target: ConnectionTarget? {
         guard var target = ConnectionTarget(text: address) else { return nil }
-        target.kind = kind
+        if target.remoteProtocol == .rdp {
+            // The address says Remote Desktop, which is not a Mac's.
+            target.kind = kind.isApple ? .windows : kind
+        } else {
+            target.kind = kind
+            if !ConnectionTarget.namesProtocol(address), ScreenSharingProtocol.suggested(for: kind) == .rdp {
+                target.remoteProtocol = .rdp
+                target.port = ScreenSharingProtocol.rdp.defaultPort
+            }
+        }
         return target
     }
 
@@ -24,7 +33,7 @@ struct QuickConnectView: View {
                     .foregroundStyle(.tint)
                 Text("Quick Connect")
                     .font(.title2.weight(.semibold))
-                Text("Enter a host name, an IP address or a vnc:// link.")
+                Text("Enter a host name, an IP address, or a vnc:// or rdp:// link.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -74,6 +83,11 @@ struct QuickConnectView: View {
                     Label("That doesn't look like an address.", systemImage: "exclamationmark.circle")
                         .font(.callout)
                         .foregroundStyle(.orange)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } else if let target, target.remoteProtocol == .rdp {
+                    Text("Connects with Remote Desktop, built into Windows. To use its VNC server instead, give the port, such as :5900.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }

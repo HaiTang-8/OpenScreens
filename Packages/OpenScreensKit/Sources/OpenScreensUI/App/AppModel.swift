@@ -33,6 +33,9 @@ public final class AppModel {
     /// The releases whose notes have not been shown yet, when the app was
     /// updated since it last ran. Empty the rest of the time.
     public private(set) var whatsNew: [ChangeLog.Entry] = []
+    /// The app's asking for a star, and for the people who use it to follow
+    /// who makes it.
+    public let support: SupportModel
 
     /// Fixed lists shown instead of what is really out there, so previews
     /// and screenshots do not show anyone's actual network.
@@ -100,6 +103,11 @@ public final class AppModel {
         self.sync = CloudSyncEngine(
             library: library,
             store: isIsolated ? nil : UbiquitousKeyValueCloudStore())
+        let support = SupportModel(settings: settings, isQuiet: isIsolated || Self.isDemonstration)
+        self.support = support
+        sessions.sessionCountsAsUse = { [support] duration in
+            support.sessionUsed(connectedFor: duration)
+        }
         library.onChange = { [sync] document in
             sync.libraryDidChange(document)
         }
@@ -125,14 +133,28 @@ public final class AppModel {
         return ChangeLog(markdown: text)
     }()
 
+    /// A run that was told what to show or where to connect is a test or a
+    /// demonstration, as one with its own data folder is.
+    static var isDemonstration: Bool {
+        let environment = ProcessInfo.processInfo.environment
+        return environment["OPENSCREENS_SAMPLE_DATA"] != nil || environment["OPENSCREENS_CONNECT"] != nil
+    }
+
     /// Finds out whether the app was updated since it last ran, and if so
     /// which releases there are notes to show for.
     public func prepareWhatsNew() {
-        // A run with its own data folder is a test or a demonstration, and
-        // so is one that was told what to show or where to connect.
-        let environment = ProcessInfo.processInfo.environment
-        guard whatsNew.isEmpty, !StorageLocation.isIsolated,
-              environment["OPENSCREENS_SAMPLE_DATA"] == nil, environment["OPENSCREENS_CONNECT"] == nil,
+        #if DEBUG
+        // Lets a scripted launch show what is new in this version, for a
+        // picture of it: once, however often the library comes back.
+        if !hasShownWhatsNewOnRequest,
+           ProcessInfo.processInfo.environment["OPENSCREENS_WHATS_NEW"] != nil,
+           let latest = Self.bundledChangeLog.entries.first {
+            hasShownWhatsNewOnRequest = true
+            whatsNew = [latest]
+            return
+        }
+        #endif
+        guard whatsNew.isEmpty, !StorageLocation.isIsolated, !Self.isDemonstration,
               let current = AppVersion.current else { return }
         let entries = WhatsNew.entries(
             in: Self.bundledChangeLog, current: current,
@@ -146,8 +168,15 @@ public final class AppModel {
             }
         } else {
             whatsNew = entries
+            // What is new asks for a star as well, and once in a run of the
+            // app is enough.
+            support.hasAskedThisRun = true
         }
     }
+
+    #if DEBUG
+    @ObservationIgnored private var hasShownWhatsNewOnRequest = false
+    #endif
 
     /// The notes have been read.
     public func dismissWhatsNew() {
@@ -176,6 +205,10 @@ public final class AppModel {
         nearby.stop()
         tailscale.stop()
         library.saveNow()
+        // A session that is left open has been used as much as one that was
+        // closed, and may never be closed: the phone goes into a pocket and
+        // the Mac's app is quit.
+        sessions.noteUse()
     }
 
     private func applyDiscoverySettings() {
@@ -236,7 +269,8 @@ public final class AppModel {
         let studio = library.add(Computer(
             name: "Studio", host: "studio.local", username: "me", kind: .mac, isFavorite: true))
         library.add(Computer(name: "Mini Server", host: "100.101.102.103", username: "admin", kind: .mac))
-        library.add(Computer(name: "Workstation", host: "192.168.1.40", kind: .windows))
+        library.add(Computer(
+            name: "Workstation", host: "192.168.1.40", port: 3389, kind: .windows, remoteProtocol: .rdp))
         library.add(Computer(name: "Pi", host: "raspberrypi.local", kind: .raspberryPi))
         library.markConnected(studio.id)
         return AppModel(
@@ -308,6 +342,10 @@ public final class SessionManager {
     @ObservationIgnored private let knownHosts: KnownHostsStore
     @ObservationIgnored private let trustedServers: KnownHostsStore
     @ObservationIgnored private let previews: PreviewStore
+    /// Asked whether a session counts as a use of the app, with how long
+    /// ago it connected: when it is closed while it is connected, and when
+    /// the app is left with it open.
+    @ObservationIgnored var sessionCountsAsUse: ((TimeInterval) -> Bool)?
 
     init(
         library: LibraryStore,
@@ -366,8 +404,23 @@ public final class SessionManager {
             knownHosts: knownHosts,
             trustedServers: trustedServers,
             previews: previews)
+        follow(session)
         sessions.append(session)
         return session
+    }
+
+    private func follow(_ session: RemoteSession) {
+        session.countsAsUse = { [weak self] duration in
+            self?.sessionCountsAsUse?(duration) ?? false
+        }
+    }
+
+    /// Has every open session count as a use of the app, if it has not: the
+    /// app is being left or quit with them open.
+    func noteUse() {
+        for session in sessions {
+            session.noteUse()
+        }
     }
 
     /// Opens a session to an address that is not in the library.
@@ -382,6 +435,7 @@ public final class SessionManager {
             port: target.port,
             username: target.username,
             kind: target.kind,
+            remoteProtocol: target.remoteProtocol,
             settings: settings.defaultConnection)
         if !target.kind.isApple {
             computer.settings = ConnectionSettings.defaults(for: target.kind)
@@ -394,6 +448,7 @@ public final class SessionManager {
         let session = RemoteSession(
             computer: computer,
             isSaved: false,
+            initialPassword: target.password,
             library: library,
             credentials: credentials,
             settings: settings,
@@ -401,9 +456,7 @@ public final class SessionManager {
             knownHosts: knownHosts,
             trustedServers: trustedServers,
             previews: previews)
-        if let password = target.password, !password.isEmpty {
-            try? credentials.setPassword(password, for: computer.id)
-        }
+        follow(session)
         sessions.append(session)
         return session
     }

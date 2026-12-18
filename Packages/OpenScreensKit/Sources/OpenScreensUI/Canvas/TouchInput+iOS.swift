@@ -31,9 +31,20 @@ struct TouchState {
     var dragButton: PointerButtons = .left
 
     var twoFingerMode = TwoFingerMode.undecided
+    /// Where the two fingers were put down: recorded by whichever of the
+    /// pan and the pinch begins first.
+    var twoFingerStarted = false
     var twoFingerStartSpan: CGFloat = 0
+    var twoFingerStartCentroid = CGPoint.zero
     var twoFingerLastCentroid = CGPoint.zero
     var twoFingerTravel: CGFloat = 0
+    /// When fingers of a two- or three-finger gesture last left the glass.
+    /// The finger that lifts last often slides as it goes: for a moment it
+    /// is not a new one-finger gesture.
+    var multiFingerEnded: TimeInterval = 0
+    /// A one-finger movement that began as the last finger of a two-finger
+    /// one, ignored until it lifts.
+    var ignoresStraggler = false
 
     var scrollIsActive = false
     var scrollPoint = CGPoint.zero
@@ -104,6 +115,13 @@ extension RemoteCanvasView: UIGestureRecognizerDelegate {
         // not limited to direct touches.
         _ = add(UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:))), direct: false)
 
+        // Turning two fingers on a trackpad. On the glass, two fingers
+        // scroll and zoom the picture, and a turn is neither.
+        let rotation = add(
+            UIRotationGestureRecognizer(target: self, action: #selector(handleTrackpadRotation(_:))),
+            direct: false)
+        rotation.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
+
         // Trackpad and Magic Mouse scrolling.
         let smoothScroll = add(UIPanGestureRecognizer(target: self, action: #selector(handlePointerScroll(_:))), direct: false)
         smoothScroll.allowedScrollTypesMask = .continuous
@@ -128,7 +146,9 @@ extension RemoteCanvasView: UIGestureRecognizerDelegate {
         let pair = (gestureRecognizer, other)
         switch pair {
         case (is UIPinchGestureRecognizer, is UIPanGestureRecognizer),
-             (is UIPanGestureRecognizer, is UIPinchGestureRecognizer):
+             (is UIPanGestureRecognizer, is UIPinchGestureRecognizer),
+             (is UIPinchGestureRecognizer, is UIRotationGestureRecognizer),
+             (is UIRotationGestureRecognizer, is UIPinchGestureRecognizer):
             return true
         default:
             return false
@@ -139,6 +159,10 @@ extension RemoteCanvasView: UIGestureRecognizerDelegate {
         guard session.isConnected else { return false }
         if let tap = gestureRecognizer as? UITapGestureRecognizer, tap.view === self {
             expectDelivery(of: tap)
+        }
+        if let pinch = gestureRecognizer as? UIPinchGestureRecognizer {
+            // A trackpad's pinch comes without fingers on the glass.
+            trackpadPinchUnderWay = pinch.numberOfTouches < 2
         }
         return true
     }
@@ -346,8 +370,24 @@ extension RemoteCanvasView: UIGestureRecognizerDelegate {
         }
     }
 
+    /// How long after fingers of a scroll or pinch leave the glass a single
+    /// finger still counts as one of them.
+    private static let stragglerAllowance: TimeInterval = 0.3
+
     @objc private func handlePan(_ recognizer: UIPanGestureRecognizer) {
         guard session.canSendInput, !touchState.isDragging else { return }
+        if recognizer.state == .began,
+           CACurrentMediaTime() - touchState.multiFingerEnded < Self.stragglerAllowance {
+            // The last finger of a scroll sliding off: it neither moves the
+            // pointer nor stops the content coasting.
+            touchState.ignoresStraggler = true
+        }
+        if touchState.ignoresStraggler {
+            if [.ended, .cancelled, .failed].contains(recognizer.state) {
+                touchState.ignoresStraggler = false
+            }
+            return
+        }
         let viewPoint = recognizer.location(in: self)
         switch recognizer.state {
         case .began:
@@ -379,16 +419,19 @@ extension RemoteCanvasView: UIGestureRecognizerDelegate {
         setPointer(CGPoint(
             x: pointerLocation.x + motion.width * scale,
             y: pointerLocation.y + motion.height * scale))
-        if session.viewport.reveal(pointerLocation, margin: 36) {
+        if revealPointer() {
             positionCursor()
         }
     }
 
+    /// Clicks where the pointer already is, for a deck's trackpad.
     func clickAtPointer(_ button: PointerButtons) {
         guard session.canSendInput else { return }
         session.click(button, at: pointerLocation)
     }
 
+    /// Holds or lets go of the button where the pointer is, so a deck's
+    /// trackpad can drag.
     func setDragAtPointer(_ isDown: Bool) {
         guard session.canSendInput else { return }
         if isDown {
@@ -408,21 +451,26 @@ extension RemoteCanvasView: UIGestureRecognizerDelegate {
         switch recognizer.state {
         case .began:
             stopMomentum()
-            touchState.twoFingerMode = .undecided
+            noteTwoFingersDown(recognizer)
             touchState.twoFingerTravel = 0
             touchState.twoFingerLastCentroid = centroid
             touchState.scrollTravel = .zero
             touchState.velocity.reset()
             recognizer.setTranslation(.zero, in: self)
         case .changed:
-            let translation = recognizer.translation(in: self)
+            var translation = recognizer.translation(in: self)
             recognizer.setTranslation(.zero, in: self)
             touchState.twoFingerTravel += hypot(translation.x, translation.y)
-            if touchState.twoFingerMode == .undecided, touchState.twoFingerTravel > 10 {
-                touchState.twoFingerMode = .scroll
-                beginScroll(at: centroid)
-            }
+            decideTwoFingers(recognizer)
             guard touchState.twoFingerMode == .scroll else { return }
+            if !touchState.scrollIsActive {
+                beginScroll(at: touchState.twoFingerStartCentroid)
+                // From where the fingers were put down: nothing of the
+                // movement it took to decide is lost.
+                translation = CGPoint(
+                    x: centroid.x - touchState.twoFingerStartCentroid.x,
+                    y: centroid.y - touchState.twoFingerStartCentroid.y)
+            }
             touchState.scrollTravel.x += translation.x
             touchState.scrollTravel.y += translation.y
             touchState.velocity.record(touchState.scrollTravel, at: CACurrentMediaTime())
@@ -431,16 +479,16 @@ extension RemoteCanvasView: UIGestureRecognizerDelegate {
                 at: touchState.scrollPoint,
                 phase: .changed)
         case .ended, .cancelled, .failed:
-            guard touchState.twoFingerMode == .scroll else {
-                touchState.twoFingerMode = .undecided
-                return
+            touchState.multiFingerEnded = CACurrentMediaTime()
+            if touchState.twoFingerMode == .scroll, touchState.scrollIsActive {
+                let velocity = touchState.velocity.velocity(at: CACurrentMediaTime())
+                endScroll(cancelled: recognizer.state != .ended)
+                if recognizer.state == .ended {
+                    startMomentum(velocity: velocity)
+                }
             }
-            touchState.twoFingerMode = .undecided
-            let velocity = touchState.velocity.velocity(at: CACurrentMediaTime())
-            endScroll(cancelled: recognizer.state != .ended)
-            if recognizer.state == .ended {
-                startMomentum(velocity: velocity)
-            }
+            // A zoom is ended by the pinch that made it.
+            twoFingersMayHaveLifted()
         default:
             break
         }
@@ -449,16 +497,26 @@ extension RemoteCanvasView: UIGestureRecognizerDelegate {
     @objc private func handlePinch(_ recognizer: UIPinchGestureRecognizer) {
         guard session.isConnected else { return }
         let centroid = recognizer.location(in: self)
+        if isTrackpadPinch {
+            // A pinch on a trackpad is the Mac's, as on a Mac's own trackpad.
+            pinchOnMac(recognizer)
+            return
+        }
         switch recognizer.state {
         case .began:
             touchState.twoFingerLastCentroid = centroid
             if recognizer.numberOfTouches < 2 {
-                // A trackpad pinch: nothing else competes for it.
+                // A trackpad pinch on a computer that takes no gestures:
+                // nothing else competes for it.
                 touchState.twoFingerMode = .zoom
+            } else {
+                noteTwoFingersDown(recognizer)
             }
         case .changed:
-            if touchState.twoFingerMode == .undecided, abs(recognizer.scale - 1) > 0.07 {
-                touchState.twoFingerMode = .zoom
+            // On the glass, two fingers zoom the picture only once they have
+            // been found spreading more than travelling.
+            if recognizer.numberOfTouches >= 2 {
+                decideTwoFingers(recognizer)
             }
             guard touchState.twoFingerMode == .zoom else {
                 recognizer.scale = 1
@@ -475,18 +533,138 @@ extension RemoteCanvasView: UIGestureRecognizerDelegate {
             touchState.twoFingerLastCentroid = centroid
         default:
             if touchState.twoFingerMode == .zoom {
-                touchState.twoFingerMode = .undecided
+                touchState.multiFingerEnded = CACurrentMediaTime()
             }
+            twoFingersMayHaveLifted()
         }
     }
 
+    /// Records where two fingers were put down, once for each time they are.
+    private func noteTwoFingersDown(_ recognizer: UIGestureRecognizer) {
+        guard !touchState.twoFingerStarted, recognizer.numberOfTouches >= 2 else { return }
+        touchState.twoFingerStarted = true
+        touchState.twoFingerMode = .undecided
+        touchState.twoFingerStartCentroid = recognizer.location(in: self)
+        touchState.twoFingerStartSpan = Self.span(of: recognizer, in: self)
+    }
+
+    /// Decides, once, what two fingers on the glass are doing: carried
+    /// across it together they scroll, drawn apart or together they zoom
+    /// the picture. Spreading has to outdo the travel, since one finger held
+    /// still and the other drawn away carries the middle half as far. The
+    /// pan sees fingers that travel and the pinch fingers that spread, so
+    /// either may decide.
+    private func decideTwoFingers(_ recognizer: UIGestureRecognizer) {
+        guard touchState.twoFingerMode == .undecided, touchState.twoFingerStarted,
+              recognizer.numberOfTouches >= 2 else { return }
+        let centroid = recognizer.location(in: self)
+        let travel = hypot(
+            centroid.x - touchState.twoFingerStartCentroid.x,
+            centroid.y - touchState.twoFingerStartCentroid.y)
+        let spread = abs(Self.span(of: recognizer, in: self) - touchState.twoFingerStartSpan)
+        guard max(travel, spread) > 12 else { return }
+        touchState.twoFingerMode = spread > travel ? .zoom : .scroll
+    }
+
+    /// Lets the next two fingers be decided afresh once neither the pan nor
+    /// the pinch is following these. Either may have decided for fingers the
+    /// other never saw: a pinch follows three fingers too, and a pan two that
+    /// never spread.
+    private func twoFingersMayHaveLifted() {
+        let following: [UIGestureRecognizer.State] = [.began, .changed]
+        let busy = gestureRecognizers?.contains {
+            ($0 is UIPinchGestureRecognizer
+                || ($0 as? UIPanGestureRecognizer)?.minimumNumberOfTouches == 2)
+                && following.contains($0.state)
+        } ?? false
+        guard !busy else { return }
+        touchState.twoFingerStarted = false
+        if touchState.scrollIsActive {
+            endScroll(cancelled: true)
+        }
+        touchState.twoFingerMode = .undecided
+    }
+
+    /// Whether the pinch under way is on a trackpad rather than the glass,
+    /// with a Mac at the other end that takes pinches as its own.
+    private var isTrackpadPinch: Bool {
+        guard session.sendsNativeGestures else { return false }
+        return trackpadPinchUnderWay
+    }
+
+    private func pinchOnMac(_ recognizer: UIPinchGestureRecognizer) {
+        let phase: TrackpadPhase
+        switch recognizer.state {
+        case .began: phase = .began
+        case .changed: phase = .changed
+        case .ended: phase = .ended
+        default: phase = .cancelled
+        }
+        magnifyAtPointer(by: phase == .changed ? recognizer.scale - 1 : 0, phase: phase)
+        recognizer.scale = 1
+        if phase == .ended || phase == .cancelled {
+            trackpadPinchUnderWay = false
+        }
+    }
+
+    @objc private func handleTrackpadRotation(_ recognizer: UIRotationGestureRecognizer) {
+        guard session.isConnected, session.sendsNativeGestures else { return }
+        let phase: TrackpadPhase
+        switch recognizer.state {
+        case .began: phase = .began
+        case .changed: phase = .changed
+        case .ended: phase = .ended
+        default: phase = .cancelled
+        }
+        // UIKit turns clockwise positive, in radians; a Mac anticlockwise,
+        // in degrees.
+        rotateAtPointer(by: phase == .changed ? -recognizer.rotation * 180 / .pi : 0, phase: phase)
+        recognizer.rotation = 0
+    }
+
+    /// How far apart the first two fingers of a recogniser are.
+    private static func span(of recognizer: UIGestureRecognizer, in view: UIView) -> CGFloat {
+        guard recognizer.numberOfTouches >= 2 else { return 0 }
+        let a = recognizer.location(ofTouch: 0, in: view)
+        let b = recognizer.location(ofTouch: 1, in: view)
+        return hypot(a.x - b.x, a.y - b.y)
+    }
+
     @objc private func handleThreeFingerPan(_ recognizer: UIPanGestureRecognizer) {
-        // Three fingers slide the zoomed picture around without touching the
-        // remote computer.
+        // Three fingers are the one gesture nothing else asks for: a finger
+        // taps and clicks, two fingers scroll and zoom. So they either slide
+        // the zoomed picture about, or do the same thing on the Mac that they
+        // do on a Mac's own trackpad.
+        if sendsMacGesturesForThreeFingerSwipes {
+            sendMacGestureSwipe(recognizer)
+            return
+        }
         guard recognizer.state == .changed else { return }
         let translation = recognizer.translation(in: self)
         recognizer.setTranslation(.zero, in: self)
         session.viewport.pan(by: CGSize(width: translation.x, height: translation.y))
+    }
+
+    /// Whether three fingers belong to the Mac rather than to the picture.
+    private var sendsMacGesturesForThreeFingerSwipes: Bool {
+        session.settings.threeFingerSwipes == .macGestures && session.computer.kind.isApple
+    }
+
+    /// Sends the system gesture a completed three-finger swipe stands for.
+    ///
+    /// Nothing is sent while the swipe is still on its way: the same three
+    /// fingers that meant Mission Control can end halfway to it, and a Mac
+    /// answers every swipe it is given. Until the hand has finished, the
+    /// picture stays where it is.
+    private func sendMacGestureSwipe(_ recognizer: UIPanGestureRecognizer) {
+        guard recognizer.state == .ended else { return }
+        let translation = recognizer.translation(in: self)
+        recognizer.setTranslation(.zero, in: self)
+        guard let swipe = SwipeDirection.resolve(translation: translation),
+              let shortcut = session.settings.threeFingerSwipes.shortcut(
+                for: swipe, on: session.computer.kind) else { return }
+        haptic(.medium)
+        session.send(shortcut)
     }
 
     // MARK: Scrolling
@@ -512,7 +690,12 @@ extension RemoteCanvasView: UIGestureRecognizerDelegate {
         session.gesture(.ended, at: touchState.scrollPoint)
     }
 
-    func scrollAtPointer(by delta: CGSize, phase: AppleScrollEvent.Phase) {
+    /// Scrolls at the pointer, for two fingers on a deck's trackpad. A
+    /// scroll that ends with the fingers still moving coasts to a stop, as
+    /// it does on a Mac's own trackpad.
+    func scrollAtPointer(
+        by delta: CGSize, phase: AppleScrollEvent.Phase, releaseVelocity: CGSize = .zero
+    ) {
         switch phase {
         case .began:
             stopMomentum()
@@ -521,11 +704,45 @@ extension RemoteCanvasView: UIGestureRecognizerDelegate {
             session.pointer(buttons: buttons, at: pointerLocation)
             session.gesture(.began, at: pointerLocation)
             session.scroll(by: delta, at: pointerLocation, phase: .began)
-        case .ended, .cancelled:
-            endScroll(cancelled: phase == .cancelled)
+        case .ended:
+            endScroll(cancelled: false)
+            startMomentum(velocity: releaseVelocity)
+        case .cancelled:
+            endScroll(cancelled: true)
         default:
             session.scroll(by: delta, at: touchState.scrollPoint, phase: .changed)
         }
+    }
+
+    // MARK: A Mac's trackpad gestures
+
+    /// Two fingers pinching on a trackpad: a Mac's pinch to zoom, where the
+    /// pointer is.
+    func magnifyAtPointer(by delta: CGFloat, phase: TrackpadPhase) {
+        guard session.canSendInput else { return }
+        if phase == .began { stopMomentum() }
+        session.magnify(by: delta, phase: phase, at: pointerLocation)
+    }
+
+    /// Two fingers turning on a trackpad, where the pointer is.
+    func rotateAtPointer(by degrees: CGFloat, phase: TrackpadPhase) {
+        guard session.canSendInput else { return }
+        if phase == .began { stopMomentum() }
+        session.rotate(by: degrees, phase: phase, at: pointerLocation)
+    }
+
+    /// Three fingers tapped on a trackpad: look up what is under the pointer.
+    func lookUpAtPointer() {
+        guard session.canSendInput else { return }
+        session.lookUp(at: pointerLocation)
+    }
+
+    /// Three or four fingers swiping on a trackpad: Mission Control, App
+    /// Exposé, or another space.
+    func swipeOnMac(fingers: Int, translation: CGSize, phase: TrackpadPhase, axis: TrackpadSwipeAxis) {
+        guard session.canSendInput else { return }
+        if phase == .began { stopMomentum() }
+        session.swipe(fingers: fingers, translation: translation, phase: phase, axis: axis, at: pointerLocation)
     }
 
     private func startMomentum(velocity: CGSize) {
@@ -605,7 +822,14 @@ extension RemoteCanvasView: UIGestureRecognizerDelegate {
         let steps = Int((translation.y / 12).rounded(.towardZero))
         guard steps != 0 else { return }
         recognizer.setTranslation(.zero, in: self)
-        session.scrollWheel(steps: max(-8, min(8, steps)), at: pointerLocation)
+        // UIKit gives points, not lines, so build the event a Mac makes of a
+        // plain line scroll: ten points to the line.
+        let lines = max(-8, min(8, steps))
+        session.scrollWheel(
+            lines: (0, lines),
+            fixed: (0, lines << 16),
+            points: (0, lines * 10),
+            at: pointerLocation)
     }
 
     // MARK: Mouse, trackpad and Apple Pencil

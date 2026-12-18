@@ -28,6 +28,9 @@ public struct VNCConfiguration: Sendable {
     public typealias CertificateValidationHandler = VNCCertificateValidationHandler
     public typealias ServerKeyValidationRequest = VNCServerKeyValidationRequest
     public typealias ServerKeyValidationHandler = VNCServerKeyValidationHandler
+    public typealias SessionChoiceRequest = VNCAppleSessionChoiceRequest
+    public typealias SessionChoice = VNCAppleSessionChoice
+    public typealias SessionChoiceHandler = VNCAppleSessionChoiceHandler
 
     /// Security negotiation policy. Automatic is the zero-configuration
     /// default and adapts to Apple and conventional RFB servers.
@@ -43,6 +46,11 @@ public struct VNCConfiguration: Sendable {
     /// servers cannot be opened without a handler: hosts show the key's
     /// signature the first time and remember the answer.
     public var serverKeyValidationHandler: VNCServerKeyValidationHandler?
+
+    /// Called when a Mac whose console belongs to someone else offers both
+    /// to share that console and to log the account in to a separate
+    /// session. Without a handler the console is shared.
+    public var sessionChoiceHandler: VNCAppleSessionChoiceHandler?
 
     /// Whether the server has to present a certificate or a key, so that
     /// only VeNCrypt inside TLS and RSA-AES will do. Set this for a server
@@ -197,6 +205,13 @@ public struct VNCConfiguration: Sendable {
         }
     }
 
+    /// Runs the session over a protocol other than RFB — RDP, for one —
+    /// through a driver this makes for each connection attempt. The session,
+    /// its picture, pointer, clipboard and reconnecting work as they do over
+    /// RFB; Apple's extensions are not there. The driver opens its byte
+    /// stream through ``transportProvider`` when one is set.
+    public var foreignSession: ForeignSessionFactory?
+
     /// Host-supplied UDP media path paired with ``transportProvider``. With
     /// both set, High Performance mode stays available over the tunnel.
     public var datagramProvider: VNCDatagramProvider? {
@@ -274,9 +289,21 @@ public struct VNCConfiguration: Sendable {
         }
     }
 
+    /// Which of the remote Mac's own displays ``DisplayMode/oneDisplay``
+    /// shows in Standard connections: the identifier one of
+    /// ``VNCSession/remoteDisplays`` has. Nil, or a display the Mac no longer
+    /// has, shows the first it announces. High Performance always shows the
+    /// first, or a display the Mac makes for this client.
+    public var preferredDisplayID: UInt32?
+
     /// What the remote Mac calls the virtual displays it creates for this
     /// session. With two displays each name gets its number appended.
     public var virtualDisplayName: String = "rootshell Virtual Display"
+
+    /// What a Mac calls this viewer when it asks whoever is at it to share
+    /// their screen: "A guest user connecting from address …". At most 63
+    /// bytes of it are sent.
+    public var viewerName: String = "rootshell"
 
     /// The smallest desktop, in points, that ``DisplaySizingMode/matchClient``
     /// asks the remote Mac for. A view smaller than this gets a desktop of
@@ -304,6 +331,22 @@ public struct VNCConfiguration: Sendable {
     /// offer to type the saved connection password. The user must still
     /// confirm the existing password-send dialog before any input is sent.
     public var promptForLoginPasswordAtLoginWindow: Bool
+
+    /// How the framebuffer of a Standard or plain VNC connection reaches the
+    /// screen. High Performance video is always drawn on the session's video
+    /// layers.
+    public var framebufferPresentation: FramebufferPresentation
+
+    public enum FramebufferPresentation: String, Sendable, Equatable, CaseIterable {
+        /// The session publishes ``VNCSession/currentImage`` and the host
+        /// draws it. Every picture is a copy of the whole framebuffer.
+        case image
+        /// The session draws on the layer of
+        /// ``VNCSession/framebufferPresenter``, which the host places. Only
+        /// what changed is copied, and ``VNCSession/currentImage`` stays nil:
+        /// ``VNCSession/snapshotImage()`` gives a picture when one is wanted.
+        case layer
+    }
 
     /// Who draws the remote pointer. Changing this changes which encodings the
     /// session advertises, so it takes effect only on a new connection.
@@ -415,6 +458,7 @@ public struct VNCConfiguration: Sendable {
         enableRemoteAudio: Bool = true,
         syncVideoToRemoteAudio: Bool = false,
         promptForLoginPasswordAtLoginWindow: Bool = false,
+        framebufferPresentation: FramebufferPresentation = .image,
         cursorRendering: VNCCursorRendering = .client,
         remoteSystem: RemoteSystem = .automatic,
         targetFrameRate: Int = 60,
@@ -459,6 +503,7 @@ public struct VNCConfiguration: Sendable {
         self.syncVideoToRemoteAudio = syncVideoToRemoteAudio
         self.promptForLoginPasswordAtLoginWindow =
             promptForLoginPasswordAtLoginWindow
+        self.framebufferPresentation = framebufferPresentation
         self.cursorRendering = cursorRendering
         self.remoteSystem = remoteSystem
         self.targetFrameRate = max(1, min(120, targetFrameRate))

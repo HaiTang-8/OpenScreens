@@ -1,6 +1,32 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "%@ of %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ of %2$@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@/%2$@"
+          }
+        }
+      }
+    },
+    "%lld items" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 个项目"
+          }
+        }
+      }
+    },
     "5900" : {
       "localizations" : {
         "ar" : {
@@ -2315,6 +2341,26 @@
         }
       }
     },
+    "Cancel Transfer" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "取消传输"
+          }
+        }
+      }
+    },
+    "Cancelled" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已取消"
+          }
+        }
+      }
+    },
     "Capture Keyboard" : {
       "localizations" : {
         "ar" : {
@@ -2465,6 +2511,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "擷取鍵盤"
+          }
+        }
+      }
+    },
+    "Clear" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "清除"
           }
         }
       }
@@ -5395,6 +5451,26 @@
         }
       }
     },
+    "Copied to %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已拷贝到“%@”"
+          }
+        }
+      }
+    },
+    "Copied to the Mac" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已拷贝到 Mac"
+          }
+        }
+      }
+    },
     "Copy" : {
       "localizations" : {
         "ar" : {
@@ -5545,6 +5621,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "拷貝"
+          }
+        }
+      }
+    },
+    "Couldn't read %@. The other items were copied." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法读取 %@。其他项目已拷贝。"
+          }
+        }
+      }
+    },
+    "Couldn't save %@ on this device. Everything else downloaded." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法在此设备上存储 %@。其他内容均已下载。"
           }
         }
       }
@@ -7552,6 +7648,66 @@
         }
       }
     },
+    "Downloaded · %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已下载 · %@"
+          }
+        }
+      }
+    },
+    "Drag Here to Download" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拖到这里以下载"
+          }
+        }
+      }
+    },
+    "Drag files on the Mac to the top of the screen to download them." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "将 Mac 上的文件拖到屏幕顶部即可下载。"
+          }
+        }
+      }
+    },
+    "Drop files on the screen to copy them to the Mac." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "将文件拖放到屏幕上即可拷贝到 Mac。"
+          }
+        }
+      }
+    },
+    "Drop files on the screen to copy them to the Mac. Drag files on the Mac to the top of the screen to download them." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "将文件拖放到屏幕上即可拷贝到 Mac。将 Mac 上的文件拖到屏幕顶部即可下载。"
+          }
+        }
+      }
+    },
+    "Drop on a folder or the desktop" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拖放到文件夹或桌面上"
+          }
+        }
+      }
+    },
     "Editing" : {
       "localizations" : {
         "ar" : {
@@ -8476,6 +8632,26 @@
         }
       }
     },
+    "File" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "文件"
+          }
+        }
+      }
+    },
+    "File Transfers" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "文件传输"
+          }
+        }
+      }
+    },
     "Find" : {
       "localizations" : {
         "ar" : {
@@ -8626,6 +8802,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "尋找"
+          }
+        }
+      }
+    },
+    "Finishing…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在完成…"
           }
         }
       }
@@ -9710,6 +9896,16 @@
         }
       }
     },
+    "Hide File Transfers" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "隐藏文件传输"
+          }
+        }
+      }
+    },
     "Hide Keyboard" : {
       "localizations" : {
         "ar" : {
@@ -10636,6 +10832,16 @@
         }
       }
     },
+    "Item %lld" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "项目 %lld"
+          }
+        }
+      }
+    },
     "Keep the remote computer's existing display dimensions." : {
       "localizations" : {
         "ar" : {
@@ -10940,6 +11146,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "鑰匙圈錯誤 %d"
+          }
+        }
+      }
+    },
+    "Left Button" : {
+      "comment" : "Label shown while a touch hold presses the remote mouse button",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "左键"
           }
         }
       }
@@ -12175,6 +12392,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "符合此視窗或 iPad 的長寬比。支援的 Mac 會使用個別的虛擬顯示器；其他 VNC 伺服器僅在表明支援時才會調整大小。"
+          }
+        }
+      }
+    },
+    "Middle Button" : {
+      "comment" : "Label shown while a touch hold presses the remote mouse button",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "中键"
           }
         }
       }
@@ -15879,6 +16107,16 @@
         }
       }
     },
+    "Preparing…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在准备…"
+          }
+        }
+      }
+    },
     "Previous Tab" : {
       "localizations" : {
         "ar" : {
@@ -17573,6 +17811,16 @@
         }
       }
     },
+    "Release to Download" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "松开以下载"
+          }
+        }
+      }
+    },
     "Reliable compressed RFB over TCP for constrained networks, VPNs, and non-Mac servers." : {
       "localizations" : {
         "ar" : {
@@ -18344,6 +18592,16 @@
         }
       }
     },
+    "Remove" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "移除"
+          }
+        }
+      }
+    },
     "Reopen Closed Tab" : {
       "localizations" : {
         "ar" : {
@@ -18812,6 +19070,17 @@
         }
       }
     },
+    "Right Button" : {
+      "comment" : "Label shown while a touch hold presses the remote mouse button",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "右键"
+          }
+        }
+      }
+    },
     "Route Reserved Shortcuts to VNC" : {
       "localizations" : {
         "ar" : {
@@ -19116,6 +19385,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "儲存"
+          }
+        }
+      }
+    },
+    "Save to Files" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "存储到“文件”"
           }
         }
       }
@@ -22201,6 +22480,122 @@
         }
       }
     },
+    "The Mac couldn't save %@ (error %lld)." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "The Mac couldn't save %1$@ (error %2$lld)."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac 无法存储 %1$@（错误 %2$lld）。"
+          }
+        }
+      }
+    },
+    "The Mac couldn't send the item (error %d)." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac 无法发送该项目（错误 %d）。"
+          }
+        }
+      }
+    },
+    "The Mac didn't accept the files there. Drop them on a folder or the desktop." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac 未接受放在那里的文件。请将它们拖放到文件夹或桌面上。"
+          }
+        }
+      }
+    },
+    "The Mac didn't confirm the upload." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac 未确认上传。"
+          }
+        }
+      }
+    },
+    "The Mac didn't send any files." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac 未发送任何文件。"
+          }
+        }
+      }
+    },
+    "The Mac sent an item out of order." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac 发送项目的顺序有误。"
+          }
+        }
+      }
+    },
+    "The Mac stopped receiving %@." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac 已停止接收 %@。"
+          }
+        }
+      }
+    },
+    "The Mac's disk is full." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac 的磁盘已满。"
+          }
+        }
+      }
+    },
+    "The connection closed." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "连接已关闭。"
+          }
+        }
+      }
+    },
+    "The connection dropped while copying, and the copy started again once it was back. A file begun before the drop may be there twice, once incomplete." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "复制时连接中断，连接恢复后已重新开始复制。断开前已开始复制的文件可能会出现两份，其中一份不完整。"
+          }
+        }
+      }
+    },
+    "The dropped items couldn't be read." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法读取拖放的项目。"
+          }
+        }
+      }
+    },
     "The password will be typed into the remote computer, followed by Return." : {
       "localizations" : {
         "ar" : {
@@ -22967,6 +23362,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "儲存的鑰匙圈項目未包含憑證資料。"
+          }
+        }
+      }
+    },
+    "This computer doesn't support file transfer." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这台电脑不支持文件传输。"
           }
         }
       }
@@ -25590,6 +25995,16 @@
         }
       }
     },
+    "Waiting for the Mac…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在等待 Mac…"
+          }
+        }
+      }
+    },
     "When Pointer Reaches Edge" : {
       "localizations" : {
         "ar" : {
@@ -25894,6 +26309,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "當偵測到 Apple 登入視窗或鎖定螢幕時，提示輸入已儲存的密碼。"
+          }
+        }
+      }
+    },
+    "You don't have permission to save there on the Mac." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你没有权限存储到 Mac 上的该位置。"
           }
         }
       }

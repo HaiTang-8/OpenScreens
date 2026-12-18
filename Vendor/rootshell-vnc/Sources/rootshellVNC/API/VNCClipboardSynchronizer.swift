@@ -22,6 +22,9 @@ public enum VNCClipboardTransferDirection: Sendable {
 @MainActor
 protocol VNCClipboardProviding: AnyObject {
     var changeCount: Int { get }
+    /// Whether the last read found something to send and was not let have
+    /// it: on iPhone and iPad, the paste prompt answered with Don't Allow.
+    var lastReadWasRefused: Bool { get }
 
     func hasTransferableContent(for support: VNCClipboardContentSupport) -> Bool
     func readContent(for support: VNCClipboardContentSupport) -> VNCClipboardContent?
@@ -60,6 +63,7 @@ private final class VNCSystemClipboard: VNCClipboardProviding {
     private let pasteboard = UIPasteboard.general
 
     var changeCount: Int { pasteboard.changeCount }
+    private(set) var lastReadWasRefused = false
 
     // Type and has* queries do not trigger the paste permission prompt.
     func hasTransferableContent(for support: VNCClipboardContentSupport) -> Bool {
@@ -69,6 +73,15 @@ private final class VNCSystemClipboard: VNCClipboardProviding {
     }
 
     func readContent(for support: VNCClipboardContentSupport) -> VNCClipboardContent? {
+        // Asked for text another app copied, the system asks the person
+        // first; turned down, it hands over nothing though text is there.
+        let hasText = pasteboard.hasStrings || pasteboard.hasURLs
+        let content = readContentAllowed(for: support)
+        lastReadWasRefused = hasText && content?.plainText == nil
+        return content
+    }
+
+    private func readContentAllowed(for support: VNCClipboardContentSupport) -> VNCClipboardContent? {
         let richTypes = outboundRichTypes(for: support)
         var richItems: [VNCClipboardContent.Item] = []
         if !richTypes.isEmpty {
@@ -113,6 +126,7 @@ private final class VNCSystemClipboard: VNCClipboardProviding {
     private let pasteboard = NSPasteboard.general
 
     var changeCount: Int { pasteboard.changeCount }
+    let lastReadWasRefused = false
 
     func hasTransferableContent(for support: VNCClipboardContentSupport) -> Bool {
         if pasteboard.canReadObject(forClasses: [NSString.self, NSURL.self], options: nil) {
@@ -186,6 +200,8 @@ public final class VNCClipboardSynchronizer {
         didSet {
             guard oldValue != sharedClipboardEnabled else { return }
             needsForegroundReconciliation = false
+            // Turned on again, sharing may ask for the clipboard again.
+            automaticReadsRefused = false
             cancelAutomaticApply()
             establishBaseline()
             if sharedClipboardEnabled, automaticallyMonitors {
@@ -297,6 +313,14 @@ public final class VNCClipboardSynchronizer {
     private var applicationIsActive = true
     @ObservationIgnored
     private var needsForegroundReconciliation = false
+    @ObservationIgnored
+    private var hasSyncedAnyClipboard = false
+    @ObservationIgnored
+    private var remoteCopyRequested = false
+    /// The person turned down a read of the device's clipboard, so it is
+    /// not read again by itself on this connection.
+    @ObservationIgnored
+    private var automaticReadsRefused = false
     @ObservationIgnored
     private var invalidated = false
 
@@ -417,6 +441,8 @@ public final class VNCClipboardSynchronizer {
     public func sendClipboard() {
         guard !invalidated, canSend(),
               let content = clipboard.readContent(for: contentSupport()) else { return }
+        // Sent by hand, it may be read again when it changes.
+        automaticReadsRefused = false
         observedLocalChangeCount = clipboard.changeCount
         transmit(content)
     }
@@ -431,6 +457,34 @@ public final class VNCClipboardSynchronizer {
         } else if let latestRemoteContent {
             applyRemoteContent(latestRemoteContent, automatic: false)
         }
+    }
+
+    /// Synchronously flush any pending local clipboard change right before
+    /// forwarding a paste shortcut (e.g. ⌘V) so the remote computer receives
+    /// the latest clipboard ahead of the keystroke. Also covers content copied
+    /// before the session connected when neither side has synced yet, unless
+    /// the remote computer was told to copy since: what it copies is newer.
+    public func syncLocalClipboardBeforePaste() {
+        guard !invalidated, sharedClipboardEnabled, isEligible, canSend() else { return }
+        if needsForegroundReconciliation {
+            reconcileAfterForegroundIfPossible()
+            if hasSyncedAnyClipboard { return }
+        }
+        if clipboard.changeCount != observedLocalChangeCount {
+            flushLocalClipboard()
+            return
+        }
+        if !hasSyncedAnyClipboard, !remoteCopyRequested {
+            flushLocalClipboard()
+        }
+    }
+
+    /// The remote computer was just sent a copy or cut shortcut. Its
+    /// clipboard may change a moment later, before it says so, and a paste
+    /// in between must not send what this device held from before the
+    /// session over it.
+    public func noteRemoteCopyRequested() {
+        remoteCopyRequested = true
     }
 
     /// Focus participation is separate from application activity: switching
@@ -498,6 +552,7 @@ public final class VNCClipboardSynchronizer {
         guard !invalidated else { return }
         latestRemoteContent = content
         remoteGeneration &+= 1
+        hasSyncedAnyClipboard = true
 
         if pendingManualGet {
             pendingManualGet = false
@@ -544,6 +599,9 @@ public final class VNCClipboardSynchronizer {
             // pending until this same connection comes back.
         case .connecting:
             clearRemoteCache()
+            hasSyncedAnyClipboard = false
+            remoteCopyRequested = false
+            automaticReadsRefused = false
             // A fresh connect may target another server. Never bridge local
             // changes accumulated while the prior connection was closed.
             establishBaseline()
@@ -581,6 +639,7 @@ public final class VNCClipboardSynchronizer {
     }
 
     private func transmit(_ content: VNCClipboardContent) {
+        hasSyncedAnyClipboard = true
         send(content)
         if let text = content.plainText {
             onTransfer?(.deviceToRemote, text)
@@ -593,7 +652,17 @@ public final class VNCClipboardSynchronizer {
         let support = contentSupport()
         observedLocalChangeCount = clipboard.changeCount
         automaticFlush = (clipboard.changeCount, support)
-        guard let content = clipboard.readContent(for: support) else { return }
+        // Each read of what another app copied can bring up the system's
+        // paste prompt: none when there is nothing to send, and none after a
+        // Don't Allow until the clipboard is sent by hand.
+        guard !automaticReadsRefused,
+              clipboard.hasTransferableContent(for: support) else { return }
+        guard let content = clipboard.readContent(for: support) else {
+            if clipboard.lastReadWasRefused {
+                automaticReadsRefused = true
+            }
+            return
+        }
         transmit(content)
     }
 
@@ -602,6 +671,7 @@ public final class VNCClipboardSynchronizer {
     private func retryAutomaticFlush() {
         guard let flush = automaticFlush,
               flush.changeCount == clipboard.changeCount,
+              !automaticReadsRefused,
               sharedClipboardEnabled, isEligible, canSend() else { return }
         let support = contentSupport()
         guard support != flush.support, support.acceptsRichContent else { return }
@@ -768,7 +838,7 @@ public final class VNCClipboardSynchronizer {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor [weak self] in
+            MainActor.assumeIsolated {
                 self?.applicationWillResignActive()
             }
         })
@@ -777,7 +847,7 @@ public final class VNCClipboardSynchronizer {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor [weak self] in
+            MainActor.assumeIsolated {
                 self?.applicationDidBecomeActive()
             }
         })

@@ -15,11 +15,20 @@ public enum ClientMessage: Sendable, Equatable {
     /// Message type 4: A key press or release event.
     case keyEvent(downFlag: Bool, key: UInt32)
 
+    /// QEMU message type 255, subtype 0: a key by its XT scan code, with
+    /// the keysym it types. Only for a server that acknowledged
+    /// ``Encoding/qemuExtendedKeyEvent``.
+    case qemuExtendedKeyEvent(downFlag: Bool, keysym: UInt32, keycode: UInt32)
+
     /// Message type 5: A pointer (mouse/touch) event.
     case pointerEvent(buttonMask: UInt8, x: UInt16, y: UInt16)
 
     /// Message type 6: The client's clipboard text has changed.
     case clientCutText(String)
+
+    /// Message type 6 with the text in UTF-8, for a server that reads it so
+    /// against the specification's Latin-1: KDE's Desktop Sharing.
+    case clientCutTextUTF8(String)
 
     /// Apple message type 9: subscribe to change-gated framebuffer updates.
     ///
@@ -44,6 +53,10 @@ public enum ClientMessage: Sendable, Equatable {
     /// Apple message type 23/subtype 8: gesture-scroll targeting metadata.
     case appleGestureScrollEvent(AppleGestureScrollEvent)
 
+    /// Apple message type 23, subtypes 3, 4, 5 and 7: a pinch, a smart zoom,
+    /// a turn or a Look Up, as a Mac's own trackpad makes them.
+    case appleTrackpadGesture(AppleTrackpadGesture)
+
     /// Apple message type 33: request accelerated media-stream configuration.
     case appleMediaStreamConfiguration
 
@@ -66,13 +79,15 @@ public enum ClientMessage: Sendable, Equatable {
         case .setEncodings:                return 2
         case .framebufferUpdateRequest:    return 3
         case .keyEvent:                    return 4
+        case .qemuExtendedKeyEvent:        return 255
         case .pointerEvent:                return 5
-        case .clientCutText:               return 6
+        case .clientCutText, .clientCutTextUTF8: return 6
         case .appleAutoFramebufferUpdate:  return 9
         case .setDesktopSize:              return SetDesktopSizeRequest.messageType
         case .appleScrollEvent:            return AppleScrollEvent.messageType
         case .appleGestureEvent:           return AppleGestureEvent.messageType
         case .appleGestureScrollEvent:     return AppleGestureScrollEvent.messageType
+        case .appleTrackpadGesture:        return AppleTrackpadGesture.messageType
         case .appleMediaStreamConfiguration: return 0x21
         case .appleViewerInfo:             return 0x21
         case .appleMediaStreamRequest:     return 0x12
@@ -95,10 +110,15 @@ public enum ClientMessage: Sendable, Equatable {
             )
         case .keyEvent(let down, let key):
             return MessageWriter.writeKeyEvent(downFlag: down, key: key)
+        case .qemuExtendedKeyEvent(let down, let keysym, let keycode):
+            return MessageWriter.writeQEMUExtendedKeyEvent(
+                downFlag: down, keysym: keysym, keycode: keycode)
         case .pointerEvent(let mask, let x, let y):
             return MessageWriter.writePointerEvent(buttonMask: mask, x: x, y: y)
         case .clientCutText(let text):
             return MessageWriter.writeClientCutText(text)
+        case .clientCutTextUTF8(let text):
+            return MessageWriter.writeClientCutText(utf8: text)
         case .appleAutoFramebufferUpdate(let interval, let x, let y, let width, let height):
             return MessageWriter.writeAppleAutoFramebufferUpdate(
                 intervalMilliseconds: interval,
@@ -111,6 +131,8 @@ public enum ClientMessage: Sendable, Equatable {
             return MessageWriter.writeAppleGestureEvent(event)
         case .appleGestureScrollEvent(let event):
             return MessageWriter.writeAppleGestureScrollEvent(event)
+        case .appleTrackpadGesture(let gesture):
+            return MessageWriter.writeAppleTrackpadGesture(gesture)
         case .appleMediaStreamConfiguration:
             return MessageWriter.writeAppleMediaStreamConfiguration()
         case .appleViewerInfo(let acceptedServerMessages):

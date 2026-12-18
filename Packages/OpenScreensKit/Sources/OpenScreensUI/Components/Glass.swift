@@ -121,12 +121,20 @@ public struct GlassIconButton: View {
 
 /// A small status pill: a coloured dot and a label.
 public struct StatusPill: View {
-    private let text: String
+    private let text: Text
     private let systemName: String?
     private let color: Color
 
-    public init(_ text: String, systemName: String? = nil, color: Color = .secondary) {
-        self.text = text
+    /// A pill that says one of the app's own words, in the user's language.
+    public init(_ text: LocalizedStringKey, systemName: String? = nil, color: Color = .secondary) {
+        self.text = Text(text)
+        self.systemName = systemName
+        self.color = color
+    }
+
+    /// A pill that says what it is given as it stands: a name, a model.
+    public init(verbatim text: String, systemName: String? = nil, color: Color = .secondary) {
+        self.text = Text(verbatim: text)
         self.systemName = systemName
         self.color = color
     }
@@ -140,7 +148,7 @@ public struct StatusPill: View {
                 Circle()
                     .frame(width: 6, height: 6)
             }
-            Text(text)
+            text
                 .font(.caption.weight(.medium))
         }
         .foregroundStyle(color)

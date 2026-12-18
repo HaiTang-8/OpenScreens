@@ -125,8 +125,8 @@ public final class KnownHostsStore: Sendable {
 
         fileprivate var list: String {
             switch self {
-            case .sshServers: "The list of trusted SSH servers"
-            case .screenSharingServers: "The list of trusted screen sharing servers"
+            case .sshServers: String(localized: "The list of trusted SSH servers")
+            case .screenSharingServers: String(localized: "The list of trusted screen sharing servers")
             }
         }
     }
@@ -328,7 +328,9 @@ public final class KnownHostsStore: Sendable {
             return Document()
         } catch {
             throw Unreadable(
-                reason: "\(subject.list) could not be read. \(error.localizedDescription)")
+                reason: String(
+                    localized: "\(subject.list) could not be read. \(error.localizedDescription)",
+                    comment: "A list of trusted servers, by its name, and then what the system says went wrong."))
         }
         let decoder = JSONDecoder()
         // A newer layout may be arranged differently, or record things this
@@ -337,11 +339,14 @@ public final class KnownHostsStore: Sendable {
         if let layout = try? decoder.decode(Layout.self, from: data),
            layout.schemaVersion > Document.currentSchemaVersion {
             throw Unreadable(
-                reason: "\(subject.list) was saved by a newer version of OpenScreens, "
-                    + "which this version cannot read.")
+                reason: String(
+                    localized: "\(subject.list) was saved by a newer version of OpenScreens, which this version cannot read.",
+                    comment: "A list of trusted servers, by its name."))
         }
         guard let document = try? decoder.decode(Document.self, from: data) else {
-            throw Unreadable(reason: "\(subject.list) is damaged and cannot be read.")
+            throw Unreadable(reason: String(
+                localized: "\(subject.list) is damaged and cannot be read.",
+                comment: "A list of trusted servers, by its name."))
         }
         return document
     }

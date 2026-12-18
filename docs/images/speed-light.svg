@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1008" height="452" viewBox="0 0 1008 452" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" role="img" aria-labelledby="title desc">
+<title id="title">How fast OpenScreens is</title>
+<desc id="desc">In Standard mode OpenScreens 1.4.0 puts 96 to 99% of a Mac’s frames on the screen with a still desktop, 95 to 97% while scrolling and 98 to 99% with a moving picture; Apple’s Screen Sharing 84 to 90, 91 to 94 and 87 to 90%; OpenScreens 1.3.0 59 to 61, 84 to 86 and 70 to 72%. The app uses 28 to 49% of one processor core in Standard where 1.3.0 used 73 to 98%, and 19 to 22% in High Performance where 1.3.0 used 48 to 53%. A frame is on the screen two refreshes after the Mac drew it, and 0 to 2% of refreshes show two frames at once, against 6 to 16% for Apple’s Screen Sharing.</desc>
+<rect width="1008" height="452" rx="12" fill="#ffffff"/>
+<g transform="translate(24 24)">
+<rect x="0" y="6" width="12" height="12" rx="3" fill="#257de0"/>
+<text x="19" y="16.5" font-size="13" fill="#1f2328">OpenScreens 1.4.0</text>
+<rect x="177" y="6" width="12" height="12" rx="3" fill="#6e7781"/>
+<text x="196" y="16.5" font-size="13" fill="#1f2328">Apple’s Screen Sharing</text>
+<rect x="388" y="6" width="12" height="12" rx="3" fill="#84b9f3"/>
+<text x="407" y="16.5" font-size="13" fill="#1f2328">OpenScreens 1.3.0</text>
+<text x="0" y="62" font-size="17" font-weight="600" fill="#1f2328">Frames on your screen</text>
+<text x="0" y="83" font-size="13" fill="#59636e">Standard mode · higher is better</text>
+<line x1="0.0" y1="106" x2="0.0" y2="352" stroke="#c8ccd1" stroke-width="1"/>
+<text x="0.0" y="368" font-size="11" fill="#59636e" text-anchor="middle" style="font-variant-numeric: tabular-nums">0</text>
+<line x1="115.5" y1="106" x2="115.5" y2="352" stroke="#e6e8eb" stroke-width="1"/>
+<text x="115.5" y="368" font-size="11" fill="#59636e" text-anchor="middle" style="font-variant-numeric: tabular-nums">25</text>
+<line x1="231.0" y1="106" x2="231.0" y2="352" stroke="#e6e8eb" stroke-width="1"/>
+<text x="231.0" y="368" font-size="11" fill="#59636e" text-anchor="middle" style="font-variant-numeric: tabular-nums">50</text>
+<line x1="346.5" y1="106" x2="346.5" y2="352" stroke="#e6e8eb" stroke-width="1"/>
+<text x="346.5" y="368" font-size="11" fill="#59636e" text-anchor="middle" style="font-variant-numeric: tabular-nums">75</text>
+<line x1="462.0" y1="106" x2="462.0" y2="352" stroke="#e6e8eb" stroke-width="1"/>
+<text x="462.0" y="368" font-size="11" fill="#59636e" text-anchor="middle" style="font-variant-numeric: tabular-nums">100%</text>
+<text x="0" y="116" font-size="13" font-weight="500" fill="#1f2328">A still desktop</text>
+<path d="M0.0,124.0 h453.4 a4,4 0 0 1 4,4 v7.0 a4,4 0 0 1 -4,4 h-453.4 z" fill="#257de0" fill-opacity="0.38"/>
+<rect x="0.0" y="124.0" width="443.5" height="15" fill="#257de0"/>
+<text x="464.4" y="135.5" font-size="12.5" font-weight="600" fill="#1f2328" style="font-variant-numeric: tabular-nums">96–99%</text>
+<path d="M0.0,142.0 h411.8 a4,4 0 0 1 4,4 v7.0 a4,4 0 0 1 -4,4 h-411.8 z" fill="#6e7781" fill-opacity="0.38"/>
+<rect x="0.0" y="142.0" width="388.1" height="15" fill="#6e7781"/>
+<text x="422.8" y="153.5" font-size="12.5" fill="#59636e" style="font-variant-numeric: tabular-nums">84–90%</text>
+<path d="M0.0,160.0 h277.8 a4,4 0 0 1 4,4 v7.0 a4,4 0 0 1 -4,4 h-277.8 z" fill="#84b9f3" fill-opacity="0.38"/>
+<rect x="0.0" y="160.0" width="272.6" height="15" fill="#84b9f3"/>
+<text x="288.8" y="171.5" font-size="12.5" fill="#59636e" style="font-variant-numeric: tabular-nums">59–61%</text>
+<text x="0" y="202" font-size="13" font-weight="500" fill="#1f2328">Scrolling</text>
+<path d="M0.0,210.0 h444.1 a4,4 0 0 1 4,4 v7.0 a4,4 0 0 1 -4,4 h-444.1 z" fill="#257de0" fill-opacity="0.38"/>
+<rect x="0.0" y="210.0" width="438.9" height="15" fill="#257de0"/>
+<text x="455.1" y="221.5" font-size="12.5" font-weight="600" fill="#1f2328" style="font-variant-numeric: tabular-nums">95–97%</text>
+<path d="M0.0,228.0 h430.3 a4,4 0 0 1 4,4 v7.0 a4,4 0 0 1 -4,4 h-430.3 z" fill="#6e7781" fill-opacity="0.38"/>
+<rect x="0.0" y="228.0" width="420.4" height="15" fill="#6e7781"/>
+<text x="441.3" y="239.5" font-size="12.5" fill="#59636e" style="font-variant-numeric: tabular-nums">91–94%</text>
+<path d="M0.0,246.0 h393.3 a4,4 0 0 1 4,4 v7.0 a4,4 0 0 1 -4,4 h-393.3 z" fill="#84b9f3" fill-opacity="0.38"/>
+<rect x="0.0" y="246.0" width="388.1" height="15" fill="#84b9f3"/>
+<text x="404.3" y="257.5" font-size="12.5" fill="#59636e" style="font-variant-numeric: tabular-nums">84–86%</text>
+<text x="0" y="288" font-size="13" font-weight="500" fill="#1f2328">A moving picture</text>
+<path d="M0.0,296.0 h453.4 a4,4 0 0 1 4,4 v7.0 a4,4 0 0 1 -4,4 h-453.4 z" fill="#257de0" fill-opacity="0.38"/>
+<rect x="0.0" y="296.0" width="452.8" height="15" fill="#257de0"/>
+<text x="464.4" y="307.5" font-size="12.5" font-weight="600" fill="#1f2328" style="font-variant-numeric: tabular-nums">98–99%</text>
+<path d="M0.0,314.0 h411.8 a4,4 0 0 1 4,4 v7.0 a4,4 0 0 1 -4,4 h-411.8 z" fill="#6e7781" fill-opacity="0.38"/>
+<rect x="0.0" y="314.0" width="401.9" height="15" fill="#6e7781"/>
+<text x="422.8" y="325.5" font-size="12.5" fill="#59636e" style="font-variant-numeric: tabular-nums">87–90%</text>
+<path d="M0.0,332.0 h328.6 a4,4 0 0 1 4,4 v7.0 a4,4 0 0 1 -4,4 h-328.6 z" fill="#84b9f3" fill-opacity="0.38"/>
+<rect x="0.0" y="332.0" width="323.4" height="15" fill="#84b9f3"/>
+<text x="339.6" y="343.5" font-size="12.5" fill="#59636e" style="font-variant-numeric: tabular-nums">70–72%</text>
+<text x="600" y="62" font-size="17" font-weight="600" fill="#1f2328">Processor</text>
+<text x="600" y="83" font-size="13" fill="#59636e">The app’s share of one core · lower is better</text>
+<line x1="600.0" y1="106" x2="600.0" y2="230" stroke="#c8ccd1" stroke-width="1"/>
+<text x="600.0" y="246" font-size="11" fill="#59636e" text-anchor="middle" style="font-variant-numeric: tabular-nums">0</text>
+<line x1="670.5" y1="106" x2="670.5" y2="230" stroke="#e6e8eb" stroke-width="1"/>
+<text x="670.5" y="246" font-size="11" fill="#59636e" text-anchor="middle" style="font-variant-numeric: tabular-nums">25</text>
+<line x1="741.0" y1="106" x2="741.0" y2="230" stroke="#e6e8eb" stroke-width="1"/>
+<text x="741.0" y="246" font-size="11" fill="#59636e" text-anchor="middle" style="font-variant-numeric: tabular-nums">50</text>
+<line x1="811.5" y1="106" x2="811.5" y2="230" stroke="#e6e8eb" stroke-width="1"/>
+<text x="811.5" y="246" font-size="11" fill="#59636e" text-anchor="middle" style="font-variant-numeric: tabular-nums">75</text>
+<line x1="882.0" y1="106" x2="882.0" y2="230" stroke="#e6e8eb" stroke-width="1"/>
+<text x="882.0" y="246" font-size="11" fill="#59636e" text-anchor="middle" style="font-variant-numeric: tabular-nums">100%</text>
+<text x="600" y="116" font-size="13" font-weight="500" fill="#1f2328">Standard</text>
+<path d="M600.0,124.0 h134.2 a4,4 0 0 1 4,4 v7.0 a4,4 0 0 1 -4,4 h-134.2 z" fill="#257de0" fill-opacity="0.38"/>
+<rect x="600.0" y="124.0" width="79.0" height="15" fill="#257de0"/>
+<text x="745.2" y="135.5" font-size="12.5" font-weight="600" fill="#1f2328" style="font-variant-numeric: tabular-nums">28–49%</text>
+<path d="M600.0,142.0 h272.4 a4,4 0 0 1 4,4 v7.0 a4,4 0 0 1 -4,4 h-272.4 z" fill="#84b9f3" fill-opacity="0.38"/>
+<rect x="600.0" y="142.0" width="205.9" height="15" fill="#84b9f3"/>
+<text x="883.4" y="153.5" font-size="12.5" fill="#59636e" style="font-variant-numeric: tabular-nums">73–98%</text>
+<text x="600" y="184" font-size="13" font-weight="500" fill="#1f2328">High Performance</text>
+<path d="M600.0,192.0 h58.0 a4,4 0 0 1 4,4 v7.0 a4,4 0 0 1 -4,4 h-58.0 z" fill="#257de0" fill-opacity="0.38"/>
+<rect x="600.0" y="192.0" width="53.6" height="15" fill="#257de0"/>
+<text x="669.0" y="203.5" font-size="12.5" font-weight="600" fill="#1f2328" style="font-variant-numeric: tabular-nums">19–22%</text>
+<path d="M600.0,210.0 h145.5 a4,4 0 0 1 4,4 v7.0 a4,4 0 0 1 -4,4 h-145.5 z" fill="#84b9f3" fill-opacity="0.38"/>
+<rect x="600.0" y="210.0" width="135.4" height="15" fill="#84b9f3"/>
+<text x="756.5" y="221.5" font-size="12.5" fill="#59636e" style="font-variant-numeric: tabular-nums">48–53%</text>
+<text x="600" y="290" font-size="13" fill="#59636e">Delay, Mac to glass</text>
+<text x="600" y="324" font-size="28" font-weight="600" fill="#1f2328">2 refreshes</text>
+<text x="600" y="346" font-size="12.5" fill="#59636e">As soon as that Mac shows</text>
+<text x="600" y="363" font-size="12.5" fill="#59636e">anything in a window</text>
+<text x="800" y="290" font-size="13" fill="#59636e">Torn pictures</text>
+<text x="800" y="324" font-size="28" font-weight="600" fill="#1f2328">0–2%</text>
+<text x="800" y="346" font-size="12.5" fill="#59636e">of refreshes. Apple’s</text>
+<text x="800" y="363" font-size="12.5" fill="#59636e">Screen Sharing: 6–16%</text>
+<text x="0" y="398" font-size="11.5" fill="#59636e">Measured on the display itself: Mac mini (M4), 3440 × 1440 at 50 Hz, connected to itself. Solid to the lowest run, pale to the highest.</text>
+</g></svg>

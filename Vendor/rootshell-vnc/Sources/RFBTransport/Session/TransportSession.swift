@@ -191,6 +191,17 @@ func appleDisplayInfo2Records(_ payload: Data) -> [AppleDisplayInfo] {
     }
 }
 
+/// How a server delivers changes to the framebuffer.
+public enum FramebufferUpdateDelivery: Sendable, Equatable {
+    /// Each update answers a request, and is one whole change to the picture.
+    case requested
+    /// The server sends updates as the screen changes, without being asked
+    /// for each. A Mac sends one change this way as a run of small updates,
+    /// so the framebuffer between two of them may be a picture that was
+    /// never on the remote screen.
+    case pushedInParts
+}
+
 /// Events emitted by the transport session for consumption by the UI layer.
 public enum SessionEvent: Sendable {
     /// The connection state has changed.
@@ -198,6 +209,10 @@ public enum SessionEvent: Sendable {
 
     /// A framebuffer update with rectangle headers and associated pixel data.
     case framebufferUpdate([(FramebufferRect, Data)])
+
+    /// How the updates that follow are delivered. A connection starts with
+    /// ``FramebufferUpdateDelivery/requested``.
+    case framebufferUpdateDelivery(FramebufferUpdateDelivery)
 
     /// The server rang the bell.
     case bell
@@ -230,6 +245,17 @@ public enum SessionEvent: Sendable {
 
     /// The server reported a state change other than "nothing happened".
     case appleStateChange(AppleStateChange)
+
+    /// The server ended the session on purpose — someone signed out, another
+    /// connection took the session over, an administrator closed it — and
+    /// said why. Reconnecting would undo what they did, so the session does
+    /// not.
+    case sessionEnded(reason: String)
+
+    /// The server takes keys by their place, as XT scan codes: QEMU, which
+    /// acknowledged ``Encoding/qemuExtendedKeyEvent``. Keys sent from here
+    /// on go that way; see `QEMUKeyboard`.
+    case takesScanCodes
 
     /// Standard RFB multi-screen layout received.
     case desktopLayout(ExtendedDesktopSizePayload)
@@ -402,6 +428,17 @@ public actor TransportSession {
     /// the handshake, when a security type puts the rest of the session
     /// inside messages of its own (RSA-AES).
     private var tcp: any RFBConnection
+    /// The driver of a protocol other than RFB that this session runs
+    /// instead of its own: RDP, for one. See ``ForeignSessionDriver``.
+    private let foreign: (any ForeignSessionDriver)?
+    /// Turns key events into QEMU's, once QEMU has said it takes them.
+    private var qemuKeyboard: QEMUKeyboard?
+    /// Adds the Shift that KDE's Desktop Sharing leaves out, when the server
+    /// is that. See ``ShiftingKeyboard``.
+    private var shiftingKeyboard: ShiftingKeyboard?
+    /// Whether the server reads and writes its clipboard text as UTF-8
+    /// rather than Latin-1, as KDE's Desktop Sharing does.
+    private var cutTextIsUTF8 = false
     /// What the security type that was negotiated encrypts the stream with.
     private var streamEncryption: VNCContentEncryption?
     /// Whether the connection was injected by the host instead of the default
@@ -432,6 +469,7 @@ public actor TransportSession {
     private let appleMediaTilesPerFrameOverride: UInt64?
     private let certificateValidationHandler: VNCCertificateValidationHandler?
     private let serverKeyValidationHandler: VNCServerKeyValidationHandler?
+    private let sessionChoiceHandler: VNCAppleSessionChoiceHandler?
     private let requiresServerIdentity: Bool
     /// Environment-backed diagnostics and experiment switches are launch-time
     /// configuration. Materializing ProcessInfo.environment copies and bridges
@@ -486,6 +524,9 @@ public actor TransportSession {
     private var handshakeComplete = false
     private var isDisconnecting = false
     private var terminalDisconnectHandled = false
+    /// Whether this connection logged in to a separate session, which the
+    /// Mac closes without a word when that session logs out.
+    private var joinedOwnSession = false
     private var framebufferRequestSentNanos: UInt64 = 0
 
     /// Cumulative standard-path framebuffer traffic (headers + payloads) and
@@ -530,7 +571,15 @@ public actor TransportSession {
     private var pendingAppleDCTAutoUpdateActivation = false
     private var pendingAppleDCTInitialFullFrameRequest = false
     private var pendingAppleClassicAutoUpdateActivation = false
-    private var appleAutoUpdateActive = false
+    private var appleAutoUpdateActive = false {
+        didSet {
+            guard oldValue != appleAutoUpdateActive else { return }
+            // Told in the order of the updates it is about: the subscription
+            // goes out after this, and what it brings is yielded after this.
+            continuation?.yield(.framebufferUpdateDelivery(
+                appleAutoUpdateActive ? .pushedInParts : .requested))
+        }
+    }
     private var appleAutoUpdateRefreshTask: Task<Void, Never>?
     /// Auto-update delivery still retains exactly one decode credit. Pausing
     /// socket reads at this boundary applies TCP backpressure to the encoder,
@@ -601,6 +650,15 @@ public actor TransportSession {
     private var applePreviousMediaServerPacketID: UInt32 = 0
     private var appleMediaServerPacketID: UInt32 = 0
     private var appleMediaClientPacketID: UInt32 = 0
+    /// Serializes outbound control-channel writes (encrypt + packet ID update +
+    /// socket send) in strict FIFO order. Without this, Swift actor reentrancy
+    /// lets concurrent callers (for example a file upload worker and pointer
+    /// events from the input pump) interleave records of a split payload or
+    /// land stateful ComCryption frames out of order on TCP, which causes the
+    /// remote Mac's screensharingd to reset the connection immediately.
+    private var controlSendInFlight = false
+    private var controlSendWaiters: [(id: UInt64, continuation: CheckedContinuation<Void, Error>)] = []
+    private var nextControlSendWaiterID: UInt64 = 0
 
     /// Password-only VNC authentication proves access without producing the
     /// Apple session key used by the encrypted media control channel. In that
@@ -736,9 +794,20 @@ public actor TransportSession {
     /// User-selected upper bound shared by Apple display selection, HEVC
     /// receiver negotiation, and virtual display configuration.
     private let requestedDisplayCount: Int
+    /// The display one-display mode shows, if one was chosen: the Mac's own
+    /// identifier for it. One the Mac does not announce leaves the choice to
+    /// the first it does, as when none was chosen.
+    private let preferredDisplayID: UInt32?
+    /// Classic ServerDisplayInfo arrives a record at a time. With a display
+    /// chosen, the selection waits for the end of the update in which the
+    /// records came, in case the chosen one is among the later ones.
+    private var classicDisplaySelectionCandidates: [AppleDisplayInfo] = []
     /// What the remote Mac calls the displays it creates for this session,
     /// in its Displays settings and wherever else it lists them.
     private let virtualDisplayName: String
+    /// What a Mac calls this viewer when it asks whoever is at it to share
+    /// their screen.
+    private let viewerName: String
     /// Viewer refresh-rate preference. Apple's media-configuration flags only
     /// advertise the 60-fps receiver capability when this is at least 60;
     /// explicitly configured lower-rate paths leave those bits clear.
@@ -911,8 +980,10 @@ public actor TransportSession {
         preferFullQualityVideo: Bool = false,
         targetFrameRate: Int = 60,
         displayCount: Int = 1,
+        preferredDisplayID: UInt32? = nil,
         requestsVirtualDisplays: Bool = false,
         virtualDisplayName: String = "rootshell Virtual Display",
+        viewerName: String = "rootshell",
         appleMediaTilesPerFrameOverride: UInt64? = nil,
         serverRendersCursor: Bool = false,
         connection: (any RFBConnection)? = nil,
@@ -920,8 +991,11 @@ public actor TransportSession {
         securityPolicy: VNCSecurityPolicy = .automatic,
         certificateValidationHandler: VNCCertificateValidationHandler? = nil,
         serverKeyValidationHandler: VNCServerKeyValidationHandler? = nil,
-        requiresServerIdentity: Bool = false
+        sessionChoiceHandler: VNCAppleSessionChoiceHandler? = nil,
+        requiresServerIdentity: Bool = false,
+        foreign: (any ForeignSessionDriver)? = nil
     ) {
+        self.foreign = foreign
         let environment = ProcessInfo.processInfo.environment
         self.runtimeEnvironment = environment
         self.appleMediaTilesPerFrameOverride = appleMediaTilesPerFrameOverride
@@ -983,9 +1057,12 @@ public actor TransportSession {
         self.username = username
         self.certificateValidationHandler = certificateValidationHandler
         self.serverKeyValidationHandler = serverKeyValidationHandler
+        self.sessionChoiceHandler = sessionChoiceHandler
         self.requiresServerIdentity = requiresServerIdentity
         self.requestedDisplayCount = min(2, max(1, displayCount))
+        self.preferredDisplayID = preferredDisplayID
         self.virtualDisplayName = virtualDisplayName
+        self.viewerName = viewerName
         self.requestedFrameRate = max(1, min(120, targetFrameRate))
         self.requestsVirtualDisplays = requestsVirtualDisplays
         self.requestedAppleMediaStream = configuredEncodings.contains(.appleH264)
@@ -1008,11 +1085,24 @@ public actor TransportSession {
     /// After a successful handshake, a background read loop is started that
     /// processes incoming server messages and emits events.
     public func connect() async throws {
+        if let foreign {
+            isDisconnecting = false
+            terminalDisconnectHandled = false
+            let continuation = self.continuation
+            try await foreign.start { event in
+                continuation?.yield(event)
+                if case .disconnected = event { continuation?.finish() }
+            }
+            handshakeComplete = true
+            connectionEstablishedNanos = DispatchTime.now().uptimeNanoseconds
+            return
+        }
         log.info("Starting connection")
 
         isDisconnecting = false
         terminalDisconnectHandled = false
         handshakeComplete = false
+        joinedOwnSession = false
         framebufferBytesReceived = 0
         framebufferUpdateCount = 0
         framebufferRectCount = 0
@@ -1106,8 +1196,44 @@ public actor TransportSession {
 
     /// Send a key event to the server.
     public func sendKeyEvent(downFlag: Bool, key: UInt32) async throws {
+        if let foreign {
+            try await foreign.send([.key(downFlag: downFlag, key: key)])
+            return
+        }
+        if let message = qemuKeyMessages(for: .key(downFlag: downFlag, key: key))
+            ?? shiftedKeyMessages(for: .key(downFlag: downFlag, key: key)) {
+            try await sendClientPayload(message)
+            return
+        }
         try await sendClientPayload(
             keyEventMessage(downFlag: downFlag, keysym: key, keyCode: nil))
+    }
+
+    /// QEMU's messages for a key event, or nil when the server is not QEMU
+    /// or the key has to go as a keysym.
+    private func qemuKeyMessages(for event: ClientInputEvent) -> Data? {
+        guard var keyboard = qemuKeyboard else { return nil }
+        defer { qemuKeyboard = keyboard }
+        return keyboard.messages(for: event)
+    }
+
+    /// The messages for a key event with the Shift KDE's Desktop Sharing
+    /// needs, or nil when the server is not that or the event is not a
+    /// character typed without a keyboard. A key pressed on a keyboard comes
+    /// with its place, and with the Shift its user held for it.
+    private func shiftedKeyMessages(for event: ClientInputEvent) -> Data? {
+        guard var keyboard = shiftingKeyboard else { return nil }
+        defer { shiftingKeyboard = keyboard }
+        let keys: [ShiftingKeyboard.Key]
+        switch event {
+        case .key(let downFlag, let key):
+            keys = keyboard.keys(down: downFlag, keysym: key)
+        case .physicalKey, .pointer:
+            return nil
+        }
+        return keys.reduce(into: Data()) { messages, key in
+            messages.append(keyEventMessage(downFlag: key.down, keysym: key.keysym, keyCode: nil))
+        }
     }
 
     /// The key a Mac decrypts input events with: the one the authentication
@@ -1131,8 +1257,16 @@ public actor TransportSession {
     /// one awaited write per 6-8 byte message.
     public func sendInputEvents(_ events: [ClientInputEvent]) async throws {
         guard !events.isEmpty else { return }
+        if let foreign {
+            try await foreign.send(events)
+            return
+        }
         var payload = Data()
         for event in events {
+            if let message = qemuKeyMessages(for: event) ?? shiftedKeyMessages(for: event) {
+                payload.append(message)
+                continue
+            }
             switch event {
             case .key(let downFlag, let key):
                 payload.append(keyEventMessage(
@@ -1200,6 +1334,10 @@ public actor TransportSession {
     /// Send a pointer (mouse/touch) event to the server.
     public func sendPointerEvent(buttonMask: UInt8, x: UInt16, y: UInt16) async throws {
         pointerButtonMask = buttonMask
+        if let foreign {
+            try await foreign.send([.pointer(buttonMask: buttonMask, x: x, y: y)])
+            return
+        }
         try await sendClientPayload(pointerMessage(buttonMask: buttonMask, x: x, y: y))
     }
 
@@ -1244,6 +1382,10 @@ public actor TransportSession {
     /// extension used by its media connection. Conventional servers retain
     /// ordinary RFB wheel-button events.
     public func sendScrollEvent(_ event: AppleScrollEvent) async throws {
+        if let foreign {
+            try await foreign.scroll(event)
+            return
+        }
         if supportsApplePreciseInput {
             var payload = ClientMessage.appleScrollEvent(event).serialize()
             if event.momentumPhase == .none, event.scrollPhase != .none {
@@ -1298,6 +1440,14 @@ public actor TransportSession {
             ClientMessage.appleGestureEvent(event).serialize())
     }
 
+    /// Send a gesture of a Mac's own trackpad. Servers other than Apple's
+    /// have nothing it could be, and are sent nothing.
+    public func sendTrackpadGesture(_ gesture: AppleTrackpadGesture) async throws {
+        guard supportsApplePreciseInput else { return }
+        try await sendClientPayload(
+            ClientMessage.appleTrackpadGesture(gesture).serialize())
+    }
+
     private var supportsApplePreciseInput: Bool {
         Self.shouldUseApplePreciseInput(
             serverVersion: stateMachine.negotiatedVersion,
@@ -1323,6 +1473,10 @@ public actor TransportSession {
     /// Send clipboard content as richly as the server's clipboard protocol
     /// allows; legacy servers get the plain text, or nothing for images.
     public func sendClipboard(_ content: ClipboardContent) async throws {
+        if let foreign {
+            try await foreign.sendClipboard(content)
+            return
+        }
         if Self.shouldUseApplePackedClipboard(
             capabilities: appleServerCapabilities) {
             // Compressing a large image must not hold the actor's read loop.
@@ -1333,8 +1487,43 @@ public actor TransportSession {
         } else if extendedClipboard != nil {
             try await sendExtendedClipboard(content)
         } else if let text = content.plainText {
-            try await sendClientPayload(ClientMessage.clientCutText(text).serialize())
+            try await sendClientPayload(legacyClipboardMessage(text))
         }
+    }
+
+    /// A ClientCutText for the text: in UTF-8 for a server that reads it
+    /// so, otherwise in Latin-1, as the specification has it.
+    private func legacyClipboardMessage(_ text: String) -> Data {
+        (cutTextIsUTF8 ? ClientMessage.clientCutTextUTF8(text) : .clientCutText(text)).serialize()
+    }
+
+    /// The text of a ServerCutText. The specification says Latin-1, but
+    /// some servers send UTF-8, which is read as such when it is valid, and
+    /// TightVNC sends Windows' own code page, whose "€", "—" and curly
+    /// quotes are control characters in Latin-1 that no clipboard holds.
+    static func serverCutText(_ data: Data) -> String {
+        String(data: data, encoding: .utf8)
+            ?? String(data: data, encoding: .windowsCP1252)
+            ?? String(data: data, encoding: .isoLatin1)
+            ?? ""
+    }
+
+    /// The text of a ServerCutText from KDE's Desktop Sharing. It sends
+    /// UTF-8 but counts its length in UTF-16 units, so text with anything
+    /// but ASCII in it arrives cut short, at times in the middle of a
+    /// character. What arrived whole is kept, instead of all of it being
+    /// read as Latin-1.
+    static func utf8CutTextCutShort(_ data: Data) -> String {
+        var end = data.endIndex
+        // A character in UTF-8 is at most four bytes, so at most three are
+        // left of one that was cut.
+        while end >= data.startIndex, data.endIndex - end <= 3 {
+            if let text = String(data: data[data.startIndex..<end], encoding: .utf8) {
+                return text
+            }
+            end -= 1
+        }
+        return serverCutText(data)
     }
 
     public func sendClipboardText(_ text: String) async throws {
@@ -1485,6 +1674,9 @@ public actor TransportSession {
     /// ServerInit; the encryption facet upgrades again when Apple's
     /// EncryptionInfo record and ComCryption channel arrive.
     public var handshakeInfo: TransportHandshakeInfo {
+        if let foreign {
+            return foreign.handshake ?? .foreign(contentEncryption: .none)
+        }
         let contentEncryption: VNCContentEncryption
         if let streamEncryption {
             contentEncryption = streamEncryption
@@ -1517,6 +1709,11 @@ public actor TransportSession {
     /// Live traffic statistics. The recent-rate window spans the time since
     /// the previous call (at most one sample per quarter second).
     public func statisticsSnapshot() -> TransportStatistics {
+        if let foreign {
+            return foreign.statistics ?? .foreign(
+                bytesReceived: 0, updates: 0, rectangles: 0, bytesSent: 0,
+                recentBitrateKbps: nil, recentInterval: nil, connectionUptime: nil)
+        }
         let mediaPackets = UInt64(appleRCTLTotalPacketsReceived)
         let lostCumulative = appleMediaReceptionStats.values
             .reduce(UInt64(0)) { $0 + UInt64($1.confirmedLost) }
@@ -1641,6 +1838,8 @@ public actor TransportSession {
 
     /// Request a framebuffer update from the server.
     public func requestFramebufferUpdate(incremental: Bool) async throws {
+        // A foreign protocol sends the picture as it changes.
+        guard foreign == nil else { return }
         if appleAutoUpdateActive {
             // A type-3 request competes with the active type-9 subscription and
             // can make the server enqueue a second reference frame. Renewing
@@ -1672,6 +1871,10 @@ public actor TransportSession {
     /// standard-RFB credit, the next request is deliberately
     /// deferred until this acknowledgement so stale frames cannot queue.
     public func finishFramebufferUpdate() async throws {
+        if let foreign {
+            try await foreign.updateApplied()
+            return
+        }
         unacknowledgedUpdates = max(0, unacknowledgedUpdates - 1)
         defer { resumeFramebufferCreditWaiterIfPossible() }
 
@@ -1755,6 +1958,11 @@ public actor TransportSession {
         pointWidth: UInt16,
         pointHeight: UInt16
     ) async throws -> RemoteDisplayResizeDisposition {
+        if foreign != nil {
+            // Apple's displays fitted to the client: a foreign protocol is
+            // asked for a desktop size through requestStandardDesktopSize.
+            return .waitingForServerSupport
+        }
         let requested = PendingRemoteDisplaySize(
             pixelWidth: pixelWidth,
             pixelHeight: pixelHeight,
@@ -1801,6 +2009,12 @@ public actor TransportSession {
         log.info("Disconnecting")
         isDisconnecting = true
         terminalDisconnectHandled = true
+        if let foreign {
+            // The driver's last event is `.disconnected`, which ends the
+            // stream of events.
+            await foreign.stop()
+            return
+        }
         readTask?.cancel()
         readTask = nil
         appleAutoUpdateRefreshTask?.cancel()
@@ -1830,6 +2044,10 @@ public actor TransportSession {
         origin: String
     ) async {
         continuation?.yield(.error(error))
+        if let foreign {
+            await foreign.stop()
+            return
+        }
         await terminateUnexpectedConnection(error, origin: origin)
     }
 
@@ -2165,6 +2383,16 @@ public actor TransportSession {
         let name = String(data: nameData, encoding: .utf8)
             ?? String(data: nameData, encoding: .isoLatin1)
             ?? ""
+        // KDE's Desktop Sharing types the key a keysym is on, never with
+        // Shift, and reads and writes its clipboard text as UTF-8.
+        let isKDEDesktopSharing = appleServerCapabilities == nil
+            && stateMachine.negotiatedVersion?.isApple != true
+            && ShiftingKeyboard.isKDEDesktopSharing(name: name)
+        shiftingKeyboard = isKDEDesktopSharing ? ShiftingKeyboard() : nil
+        cutTextIsUTF8 = isKDEDesktopSharing
+        if isKDEDesktopSharing {
+            log.info("KDE's Desktop Sharing: typed characters get the Shift they need, and clipboard text is UTF-8")
+        }
 
         let serverInit = ServerInit(
             framebufferWidth: width,
@@ -2185,12 +2413,15 @@ public actor TransportSession {
         log.info("ServerInit: \(width)x\(height) '\(name)'")
 
         if requestAppleMediaStream {
-            if stateMachine.selectedSecurityType == .vncAuthentication {
-                try await selectPasswordOnlyAppleSession()
+            // Keyed sign-ins get the exchange too when someone else holds
+            // the console, which ServerInit's flags announce.
+            if stateMachine.selectedSecurityType == .vncAuthentication
+                || appleServerCapabilities?.announcesSessionSelection == true {
+                try await selectAppleSession()
             }
         } else if let appleServerCapabilities {
             if appleServerCapabilities.announcesSessionSelection {
-                try await selectPasswordOnlyAppleSession()
+                try await selectAppleSession()
             }
             // Without viewer info the server never sends pasteboard notices.
             if appleServerCapabilities.supportsServerCommand(
@@ -2214,12 +2445,13 @@ public actor TransportSession {
         continuation?.yield(.serverInit(serverInit))
     }
 
-    /// ClientInit mode `0xc1` adds a session-selection
-    /// exchange when authentication type 2 supplied no Apple session key.
-    /// Standard sessions run it only when ServerInit flags announce it.
-    /// The server advertises the allowed session actions and its machine name,
-    /// then expects a 74-byte selection command before SetEncodings/media setup.
-    private func selectPasswordOnlyAppleSession() async throws {
+    /// ClientInit mode `0xc1` adds a session-selection exchange when
+    /// authentication type 2 supplied no Apple session key, and ServerInit's
+    /// flags announce one whenever someone else holds the console. The
+    /// server advertises the allowed session actions and the console user's
+    /// name, then expects a 74-byte selection command before
+    /// SetEncodings/media setup.
+    private func selectAppleSession() async throws {
         let lengthData = try await readControlChannel(exactly: 2)
         let payloadLength = Int(lengthData[lengthData.startIndex]) << 8
             | Int(lengthData[lengthData.startIndex + 1])
@@ -2241,33 +2473,37 @@ public actor TransportSession {
             | UInt32(payload[payload.startIndex + 3]) << 16
             | UInt32(payload[payload.startIndex + 4]) << 8
             | UInt32(payload[payload.startIndex + 5])
-        // Prefer a direct console connection when the server offers it. Some
-        // login states offer only action 0, which requests the current console
-        // session through the same password-authenticated exchange. Action 2
-        // has a different, larger request body and is not valid here.
-        let selection: UInt8
-        if actionMask & (1 << 1) != 0 {
-            selection = 1
-        } else if actionMask & (1 << 0) != 0 {
-            selection = 0
-        } else {
-            throw VNCProtocolError.protocolViolation(
-                "Apple server offered no supported console session action")
+        let consoleUserField = payload.dropFirst(10).prefix(64)
+        let consoleUserBytes = consoleUserField.prefix { $0 != 0 }
+        let consoleUser = consoleUserBytes.isEmpty
+            ? nil : String(bytes: consoleUserBytes, encoding: .utf8)
+
+        var choice: VNCAppleSessionChoice?
+        if let sessionChoiceHandler, AppleSessionAction.offersAChoice(actionMask) {
+            let request = VNCAppleSessionChoiceRequest(
+                host: tlsIdentityHost, port: port, consoleUserName: consoleUser,
+                asksConsoleUser: AppleSessionAction.asksConsoleUser(actionMask))
+            guard let answer = await sessionChoiceHandler(request) else {
+                throw VNCProtocolError.authenticationFailed(
+                    VNCProtocolError.sessionChoiceDeclinedReason)
+            }
+            choice = answer
         }
-        let machineNameField = payload.dropFirst(10).prefix(64)
-        let machineNameBytes = machineNameField.prefix { $0 != 0 }
-        let machineName = String(bytes: machineNameBytes, encoding: .utf8)
+        guard let selection = AppleSessionAction.selection(
+            offered: actionMask, choice: choice) else {
+            throw VNCProtocolError.protocolViolation(
+                "Apple server offered no supported session action")
+        }
 
         var request = Data(repeating: 0, count: 74)
         request[0] = 0x00
         request[1] = 0x48 // 72-byte payload
         request[2] = 0x00
         request[3] = 0x01 // protocol version
-        request[8] = selection // connect to the offered console session
-        // This is only the viewer's display label. Keep it deterministic and
-        // platform-neutral so the wire request is identical on macOS,
-        // Mac Catalyst, iPhone, and iPad.
-        let clientName = Data("rootshell".utf8)
+        request[8] = selection
+        // The Mac puts this in the question it asks whoever is at it, as the
+        // address the request comes from.
+        let clientName = Self.sessionRequestViewerName(viewerName)
         request.replaceSubrange(10..<(10 + clientName.count), with: clientName)
         try await sendControlChannel(request)
 
@@ -2285,13 +2521,33 @@ public actor TransportSession {
         let resultVersion = UInt16(result[result.startIndex]) << 8
             | UInt16(result[result.startIndex + 1])
         let status = result[result.startIndex + 2]
+        if resultVersion == 1, status != 0, selection == AppleSessionAction.requestConsole {
+            // Whoever is at the console was asked and did not say yes. Trying
+            // again would only ask them again.
+            log.info("The user at the console did not share it (status=\(status))")
+            throw VNCProtocolError.authenticationFailed(
+                VNCProtocolError.consoleShareDeclinedReason)
+        }
         guard resultVersion == 1, status == 0 else {
             throw VNCProtocolError.protocolViolation(
                 "Apple session selection failed (version=\(resultVersion), status=\(status))")
         }
+        joinedOwnSession = selection == AppleSessionAction.virtualDisplay
         log.info(
-            "Selected password-only Apple console session with action \(selection)"
-                + "\(machineName.map { " on \($0)" } ?? "")")
+            "Selected Apple session action \(selection)"
+                + "\(consoleUser.map { " with \($0) at the console" } ?? "")")
+    }
+
+    /// A viewer's name as the session answer carries it: UTF-8 in a 64-byte
+    /// field, cut at a character so that a zero still ends it.
+    static func sessionRequestViewerName(_ name: String) -> Data {
+        var bytes = Data()
+        for character in name {
+            let utf8 = Data(String(character).utf8)
+            guard bytes.count + utf8.count <= 63 else { break }
+            bytes.append(utf8)
+        }
+        return bytes.isEmpty ? Data("rootshell".utf8) : bytes
     }
 
     private func readReasonString() async throws -> String {
@@ -2511,6 +2767,13 @@ public actor TransportSession {
         emitState()
         await stopAppleMediaUDP()
         await tcp.close()
+        if error == .connectionClosed, joinedOwnSession {
+            // Logging out of a separate session closes the connection and
+            // nothing else. Reconnecting would log in again. The read loop
+            // and the socket's state both end up here, whichever is first.
+            continuation?.yield(.sessionEnded(
+                reason: VNCProtocolError.ownSessionEndedReason))
+        }
         continuation?.yield(.disconnected)
         continuation?.finish()
     }
@@ -2608,6 +2871,14 @@ public actor TransportSession {
             case .desktopSize:
                 pixelData = Data()
 
+            case .qemuExtendedKeyEvent:
+                // QEMU acknowledging that keys can come by scan code.
+                pixelData = Data()
+                if qemuKeyboard == nil {
+                    qemuKeyboard = QEMUKeyboard()
+                    continuation?.yield(.takesScanCodes)
+                }
+
             case .extendedDesktopSize:
                 // ExtendedDesktopSize is not payload-free: one count byte and
                 // three padding bytes are followed by 16 bytes per screen.
@@ -2645,8 +2916,13 @@ public actor TransportSession {
                 // The batched layout event below is additive and is used for
                 // atomic topology replacement/geometry recovery.
                 continuation?.yield(.displayInfo(info))
-                try await sendAppleStandardDisplaySelectionIfNeeded(
-                    display: info)
+                if let preferredDisplayID, info.displayIndex != preferredDisplayID {
+                    // Perhaps a later record of this update is the one.
+                    classicDisplaySelectionCandidates.append(info)
+                } else {
+                    try await sendAppleStandardDisplaySelectionIfNeeded(
+                        display: info)
+                }
                 // Feed to state machine (informational, no response)
                 let _ = stateMachine.handle(event: .receivedAppleDisplayInfo(info))
                 pixelData = Data()
@@ -2770,9 +3046,9 @@ public actor TransportSession {
                     let displayInfos = appleDisplayInfo2Records(payload)
                     completeAppleDisplayLayout = displayInfos
                     emitAppleDisplayInfoCompatibilityEvents(displayInfos)
-                    if let firstDisplay = displayInfos.first {
+                    if let display = preferredDisplay(in: displayInfos) {
                         try await sendAppleStandardDisplaySelectionIfNeeded(
-                            display: firstDisplay,
+                            display: display,
                             announcedDisplayCount: displayInfos.count)
                     }
                 }
@@ -2833,6 +3109,13 @@ public actor TransportSession {
             if rect.isSuccessfulDesktopResize {
                 pendingResize = rect
             }
+        }
+
+        if let firstCandidate = classicDisplaySelectionCandidates.first {
+            // The chosen display was not among this update's records.
+            classicDisplaySelectionCandidates.removeAll()
+            try await sendAppleStandardDisplaySelectionIfNeeded(
+                display: firstCandidate)
         }
 
         if let selectedDisplayResize = pendingSelectedDisplayResize {
@@ -3076,9 +3359,7 @@ public actor TransportSession {
                 context: "ServerCutText")
         }
         let textData = try await readControlChannel(exactly: Int(length))
-        let text = String(data: textData, encoding: .utf8)
-            ?? String(data: textData, encoding: .isoLatin1)
-            ?? ""
+        let text = cutTextIsUTF8 ? Self.utf8CutTextCutShort(textData) : Self.serverCutText(textData)
 
         let actions = stateMachine.handle(event: .receivedServerCutText(text))
         for action in actions { await executeActionNoThrow(action) }
@@ -3272,7 +3553,7 @@ public actor TransportSession {
         } else {
             // None of our formats or actions are accepted: legacy text only.
             if let text = content.plainText {
-                try await sendClientPayload(ClientMessage.clientCutText(text).serialize())
+                try await sendClientPayload(legacyClipboardMessage(text))
             }
             return
         }
@@ -3660,7 +3941,11 @@ public actor TransportSession {
             total += width * height
         }
         appleMediaActiveCaptureLumaSamples = aggregateLumaSamples
-        let first = displays[0]
+        // The display the stream carries: with displays of its own made for
+        // this client, the first of those; otherwise the one being shown.
+        let first = requestsVirtualDisplays
+            ? displays[0]
+            : preferredDisplay(in: displays) ?? displays[0]
         activeAppleMediaTilesPerFrame = selectedAppleMediaTilesPerFrame(
             pixelWidth: Int(first.width),
             pixelHeight: Int(first.height))
@@ -3753,18 +4038,28 @@ public actor TransportSession {
         if combinesAllDisplays {
             displayID = 0
         } else {
-            guard let firstDisplay = appleMediaDisplayInfos.first else {
+            guard let display = preferredDisplay(in: appleMediaDisplayInfos) else {
                 // DisplayInfo2 normally precedes 0x455/0x456. If it does not,
                 // wait for a later control record rather than sending display
                 // ID zero, which is not a portable alias for the main screen.
                 return
             }
-            displayID = firstDisplay.displayIndex
+            displayID = display.displayIndex
         }
         sentAppleMediaInitialSetDisplay = true
         try await sendAppleMediaControlPayload(appleSetDisplayMessage(
             isGlobal: combinesAllDisplays,
             displayID: displayID))
+    }
+
+    /// The display one-display mode is to show, of those announced: the
+    /// chosen one, or else the first.
+    private func preferredDisplay(in displays: [AppleDisplayInfo]) -> AppleDisplayInfo? {
+        if let preferredDisplayID,
+           let chosen = displays.first(where: { $0.displayIndex == preferredDisplayID }) {
+            return chosen
+        }
+        return displays.first
     }
 
     private func sendAppleStandardDisplaySelectionIfNeeded(
@@ -4093,10 +4388,20 @@ public actor TransportSession {
     /// size is kept until the server has said which it is, and is not asked
     /// for at all from a Mac, which makes its client-sized displays another
     /// way (see ``requestRemoteDisplaySize(pixelWidth:pixelHeight:pointWidth:pointHeight:)``).
+    ///
+    /// - Parameter scalePercent: How large the other computer is to draw what
+    ///   is on the desktop, for a protocol that has a say in it (Remote
+    ///   Desktop does); a VNC server has none and is not told.
     public func requestStandardDesktopSize(
         pixelWidth: UInt16,
-        pixelHeight: UInt16
+        pixelHeight: UInt16,
+        scalePercent: Int? = nil
     ) async throws {
+        if let foreign {
+            try await foreign.requestDesktopSize(
+                width: pixelWidth, height: pixelHeight, scalePercent: scalePercent)
+            return
+        }
         let requested = PendingRemoteDisplaySize(
             pixelWidth: pixelWidth,
             pixelHeight: pixelHeight,
@@ -4248,23 +4553,112 @@ public actor TransportSession {
         }
     }
 
-    private func sendClientPayload(_ payload: Data) async throws {
-        if acceptedAppleMediaStream {
-            let label = hasEncryptedAppleMediaControl
-                ? "client encrypted payload"
-                : "client plaintext media payload"
-            traceAppleMediaClientPayload(label: label, payload: payload)
-            try await sendAppleMediaControlPayload(payload)
-        } else {
-            if requestAppleMediaStream {
-                traceAppleMediaClientPayload(label: "client plaintext payload", payload: payload)
+    private func withSerializedControlSend<T>(
+        _ operation: () async throws -> T
+    ) async throws -> T {
+        try await acquireControlSendTurn()
+        defer { releaseControlSendTurn() }
+        try Task.checkCancellation()
+        return try await operation()
+    }
+
+    private func acquireControlSendTurn() async throws {
+        try Task.checkCancellation()
+        if !controlSendInFlight {
+            controlSendInFlight = true
+            return
+        }
+        nextControlSendWaiterID &+= 1
+        let waiterID = nextControlSendWaiterID
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                if !controlSendInFlight {
+                    controlSendInFlight = true
+                    continuation.resume()
+                } else if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                } else {
+                    controlSendWaiters.append((id: waiterID, continuation: continuation))
+                }
             }
-            try await sendControlChannel(payload)
+        } onCancel: {
+            Task { await self.cancelControlSendWaiter(id: waiterID) }
         }
     }
 
+    private func cancelControlSendWaiter(id: UInt64) {
+        guard let index = controlSendWaiters.firstIndex(where: { $0.id == id }) else {
+            return
+        }
+        let waiter = controlSendWaiters.remove(at: index)
+        waiter.continuation.resume(throwing: CancellationError())
+    }
+
+    private func releaseControlSendTurn() {
+        if !controlSendWaiters.isEmpty {
+            let next = controlSendWaiters.removeFirst()
+            next.continuation.resume()
+        } else {
+            controlSendInFlight = false
+        }
+    }
+
+    func configureAppleMediaComCryptionForTesting(key: Data, iv: Data) throws {
+        acceptedAppleMediaStream = true
+        appleMediaComCryptionChannel = try AppleComCryptionChannel(key: key, iv: iv)
+        appleMediaClientPacketID = 0
+    }
+
+    private func sendClientPayload(_ payload: Data) async throws {
+        try await withSerializedControlSend {
+            if acceptedAppleMediaStream {
+                let label = hasEncryptedAppleMediaControl
+                    ? "client encrypted payload"
+                    : "client plaintext media payload"
+                traceAppleMediaClientPayload(label: label, payload: payload)
+                try await sendAppleMediaControlPayloadLocked(payload)
+            } else {
+                if requestAppleMediaStream {
+                    traceAppleMediaClientPayload(label: "client plaintext payload", payload: payload)
+                }
+                try await sendControlChannel(payload)
+            }
+        }
+    }
+
+    /// Maximum plaintext bytes placed into a single Apple High Performance
+    /// encrypted control record. ComCryption frames each record with a 16-bit
+    /// length prefix (max 65,520 block-aligned bytes) plus 2-byte length,
+    /// padding, and a 20-byte SHA-1 trailer, so up to 65,498 plaintext bytes
+    /// fit in one record (65,488 for AES-CBC with random IV + PKCS#7 padding).
+    /// Keeping this at 60 KiB ensures every 32 KiB file-transfer chunk
+    /// (32,786 bytes framed) stays in a single encrypted record while larger
+    /// payloads (such as rich/image clipboards) are split across consecutive
+    /// records under the serialized send lock.
+    static let appleMediaMaxRecordPayload = 60 * 1024
+
     private func sendAppleMediaControlPayload(_ payload: Data) async throws {
+        try await withSerializedControlSend {
+            try await sendAppleMediaControlPayloadLocked(payload)
+        }
+    }
+
+    private func sendAppleMediaControlPayloadLocked(_ payload: Data) async throws {
         dumpAppleMediaClientRecordIfRequested(payload)
+        if payload.count > Self.appleMediaMaxRecordPayload,
+           appleMediaComCryptionChannel != nil || appleEncryptedControlChannel != nil {
+            var offset = payload.startIndex
+            while offset < payload.endIndex {
+                let end = min(payload.endIndex, offset + Self.appleMediaMaxRecordPayload)
+                try await sendSingleAppleMediaControlRecord(Data(payload[offset..<end]))
+                offset = end
+            }
+            return
+        }
+        try await sendSingleAppleMediaControlRecord(payload)
+    }
+
+    private func sendSingleAppleMediaControlRecord(_ payload: Data) async throws {
         if let channel = appleMediaComCryptionChannel {
             let encrypted = try channel.encryptPayload(payload, packetID: appleMediaClientPacketID)
             appleMediaClientPacketID &+= 1
@@ -4312,6 +4706,7 @@ public actor TransportSession {
         traceAppleMediaClientFrame(label: "client AES frame", payload: payload, framed: framed)
         try await sendControlChannel(framed)
     }
+
 
     private nonisolated func traceAppleMediaClientPayload(label: String, payload: Data) {
         guard VNCDiagnostics.isEnabled(
@@ -4650,7 +5045,7 @@ public actor TransportSession {
                 pixelDataLength = 4 + compressedLength
             case .copyRect:
                 pixelDataLength = 4
-            case .desktopSize:
+            case .desktopSize, .qemuExtendedKeyEvent:
                 pixelDataLength = 0
             case .extendedDesktopSize:
                 guard offset + ExtendedDesktopSizePayload.headerWireSize
@@ -4811,9 +5206,7 @@ public actor TransportSession {
         guard base + 8 + length <= appleDecryptedRFBBuffer.endIndex else { return false }
 
         let textData = Data(appleDecryptedRFBBuffer[base + 8..<base + 8 + length])
-        let text = String(data: textData, encoding: .utf8)
-            ?? String(data: textData, encoding: .isoLatin1)
-            ?? ""
+        let text = Self.serverCutText(textData)
         appleDecryptedRFBBuffer.removeSubrange(base..<base + 8 + length)
         continuation?.yield(.clipboardContent(.text(text)))
         return true
@@ -7066,7 +7459,12 @@ public actor TransportSession {
     /// Update per-SSRC reception counters used to build Receiver Reports.
     @discardableResult
     private func updateAppleMediaReceptionStats(ssrc: UInt32, sequence: UInt16) -> Bool {
-        var stats = appleMediaReceptionStats[ssrc] ?? AppleMediaReceptionStats()
+        // The counters are taken out of the table while they are changed.
+        // Left in, the sequence numbers kept with them were held in two
+        // places, and noting a packet copied all of them.
+        var stats = appleMediaReceptionStats.removeValue(forKey: ssrc)
+            ?? AppleMediaReceptionStats()
+        defer { appleMediaReceptionStats[ssrc] = stats }
         if !stats.recentSequences.insert(sequence) {
             return false
         }
@@ -7084,7 +7482,6 @@ public actor TransportSession {
             }
             stats.received &+= 1
         }
-        appleMediaReceptionStats[ssrc] = stats
         return true
     }
 

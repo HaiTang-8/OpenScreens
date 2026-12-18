@@ -17,8 +17,22 @@ public struct AppleGestureEvent: Sendable, Equatable {
         case ended = 2
     }
 
-    public enum SourceSubtype: UInt32, Sendable {
-        case touch = 3
+    /// What the begin or end event says the gesture is: CGEvent field 117,
+    /// which the server passes on as it is and AppKit keeps as the event's
+    /// subtype.
+    public struct SourceSubtype: RawRepresentable, Sendable, Equatable {
+        public let rawValue: UInt32
+
+        public init(rawValue: UInt32) {
+            self.rawValue = rawValue
+        }
+
+        /// `NSEventSubtypeTouch`.
+        public static let touch = SourceSubtype(rawValue: 3)
+        /// The series a trackpad's two fingers open, HID gesture type 6, a
+        /// scroll's. A pinch or a turn sent inside it reaches the Mac's apps;
+        /// on its own, or in a series of type 3, 5 or 8, macOS 27.2 drops it.
+        public static let twoFingerSeries = SourceSubtype(rawValue: 6)
     }
 
     public let kind: Kind

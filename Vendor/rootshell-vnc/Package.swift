@@ -75,7 +75,10 @@ let package = Package(
         ),
         .testTarget(
             name: "RFBTransportTests",
-            dependencies: ["RFBTransport", "RFBProtocol", .product(name: "BigInt", package: "BigInt")],
+            dependencies: [
+                "RFBTransport", "RFBProtocol", .product(name: "BigInt", package: "BigInt"),
+                .product(name: "NIOCore", package: "swift-nio"),
+            ],
             swiftSettings: [.swiftLanguageMode(.v6)]
         ),
         .testTarget(

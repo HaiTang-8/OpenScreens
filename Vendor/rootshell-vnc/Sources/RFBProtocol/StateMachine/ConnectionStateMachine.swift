@@ -207,9 +207,17 @@ public struct ConnectionStateMachine: Sendable {
             framebufferHeight = si.framebufferHeight
             state = .operational
 
+            var encodings = preferredEncodings
+            // QEMU names its desktop "QEMU" or "QEMU (<machine>)". It takes
+            // keys by their place when the client offers to send them so,
+            // and nothing else is offered it, so no other server is changed.
+            if si.name == "QEMU" || si.name.hasPrefix("QEMU ("),
+               !encodings.contains(.qemuExtendedKeyEvent) {
+                encodings.append(.qemuExtendedKeyEvent)
+            }
             return [
                 .sendSetPixelFormat(preferredPixelFormat),
-                .sendSetEncodings(preferredEncodings),
+                .sendSetEncodings(encodings),
                 .sendFramebufferUpdateRequest(
                     incremental: false,
                     width: si.framebufferWidth,

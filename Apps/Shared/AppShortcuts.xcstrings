@@ -1,0 +1,31 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "Connect to ${computer} with ${applicationName}" : {
+      "extractionState" : "extracted_with_value",
+      "localizations" : {
+        "en" : {
+          "stringSet" : {
+            "state" : "new",
+            "values" : [
+              "Connect to ${computer} with ${applicationName}",
+              "Open ${computer} in ${applicationName}",
+              "Control ${computer} with ${applicationName}"
+            ]
+          }
+        },
+        "zh-Hans" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "用${applicationName}连接${computer}",
+              "在${applicationName}中打开${computer}",
+              "用${applicationName}控制${computer}"
+            ]
+          }
+        }
+      }
+    }
+  },
+  "version" : "1.0"
+}

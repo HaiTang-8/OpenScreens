@@ -33,6 +33,7 @@ private struct Preferences: Equatable {
     var showsNearbyComputers: Bool
     var savesSessionPreviews: Bool
     var showsStatisticsOverlay: Bool
+    var alwaysShowsToolbarInFullScreen: Bool
     var keepsDisplayAwake: Bool
     var confirmsDisconnect: Bool
     var hapticFeedback: Bool
@@ -54,6 +55,7 @@ private struct Preferences: Equatable {
         showsNearbyComputers = settings.showsNearbyComputers
         savesSessionPreviews = settings.savesSessionPreviews
         showsStatisticsOverlay = settings.showsStatisticsOverlay
+        alwaysShowsToolbarInFullScreen = settings.alwaysShowsToolbarInFullScreen
         keepsDisplayAwake = settings.keepsDisplayAwake
         confirmsDisconnect = settings.confirmsDisconnect
         hapticFeedback = settings.hapticFeedback
@@ -88,6 +90,7 @@ struct AppSettingsTests {
         settings.showsNearbyComputers = false
         settings.savesSessionPreviews = false
         settings.showsStatisticsOverlay = true
+        settings.alwaysShowsToolbarInFullScreen = true
         settings.keepsDisplayAwake = false
         settings.confirmsDisconnect = true
         settings.hapticFeedback = false
@@ -115,6 +118,8 @@ struct AppSettingsTests {
         #expect(settings.showsNearbyComputers)
         #expect(settings.savesSessionPreviews)
         #expect(!settings.showsStatisticsOverlay)
+        // Full screen is the remote screen's, all of it, until asked otherwise.
+        #expect(!settings.alwaysShowsToolbarInFullScreen)
         #expect(settings.keepsDisplayAwake)
         #expect(!settings.confirmsDisconnect)
         #expect(settings.hapticFeedback)
@@ -146,6 +151,7 @@ struct AppSettingsTests {
         #expect(changed.showsNearbyComputers != untouched.showsNearbyComputers)
         #expect(changed.savesSessionPreviews != untouched.savesSessionPreviews)
         #expect(changed.showsStatisticsOverlay != untouched.showsStatisticsOverlay)
+        #expect(changed.alwaysShowsToolbarInFullScreen != untouched.alwaysShowsToolbarInFullScreen)
         #expect(changed.keepsDisplayAwake != untouched.keepsDisplayAwake)
         #expect(changed.confirmsDisconnect != untouched.confirmsDisconnect)
         #expect(changed.hapticFeedback != untouched.hapticFeedback)
@@ -177,6 +183,33 @@ struct AppSettingsTests {
         // The settings keep working after a reset.
         settings.tailnet = "example.org"
         #expect(AppSettings(defaults: scratch.defaults).tailnet == "example.org")
+    }
+
+    /// Where the question about a star stands is kept like a preference and
+    /// is not one: a reset must not bring an answered question back.
+    @Test func theQuestionAboutAStarSurvivesARelaunchAndAReset() throws {
+        let scratch = try ThrowawayDefaults()
+        let settings = AppSettings(defaults: scratch.defaults)
+        #expect(settings.supportPrompt == SupportPrompt())
+
+        var prompt = SupportPrompt()
+        let start = Date(timeIntervalSinceReferenceDate: 800_000_000)
+        for index in 0..<SupportPrompt.Rule.sessionsBeforeAsking {
+            prompt.sessionUsed(
+                connectedFor: SupportPrompt.Rule.usefulSessionLength,
+                at: start + Double(index) * SupportPrompt.Rule.timeBeforeAsking)
+        }
+        prompt.decline(at: start + 30 * 24 * 60 * 60)
+        #expect(prompt.timesDeclined == 1)
+        settings.supportPrompt = prompt
+
+        // Under a name that is on disk on every device from now on.
+        #expect(scratch.defaults.data(forKey: "supportPrompt") != nil)
+        #expect(AppSettings(defaults: scratch.defaults).supportPrompt == prompt)
+
+        settings.reset()
+        #expect(settings.supportPrompt == prompt)
+        #expect(AppSettings(defaults: scratch.defaults).supportPrompt == prompt)
     }
 
     @Test func changingOnePreferenceLeavesTheOthersAlone() throws {
@@ -249,6 +282,7 @@ struct AppSettingsTests {
         #expect(stored.object(forKey: "showsNearbyComputers") as? Bool == false)
         #expect(stored.object(forKey: "savesSessionPreviews") as? Bool == false)
         #expect(stored.object(forKey: "showsStatisticsOverlay") as? Bool == true)
+        #expect(stored.object(forKey: "alwaysShowsToolbarInFullScreen") as? Bool == true)
         #expect(stored.object(forKey: "keepsDisplayAwake") as? Bool == false)
         #expect(stored.object(forKey: "confirmsDisconnect") as? Bool == true)
         #expect(stored.object(forKey: "hapticFeedback") as? Bool == false)

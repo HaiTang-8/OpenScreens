@@ -160,7 +160,7 @@ public final class LibraryStore {
     public func duplicate(_ id: Computer.ID) -> Computer? {
         guard var copy = computer(id) else { return nil }
         copy.id = UUID()
-        copy.name = "\(copy.displayName) Copy"
+        copy.name = String(localized: "\(copy.displayName) Copy")
         copy.lastConnectedAt = nil
         copy.isFavorite = false
         return add(copy)

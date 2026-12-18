@@ -192,6 +192,27 @@ private enum AppleLoginVisionFrame: @unchecked Sendable {
     case pixelBuffer(CVPixelBuffer)
 }
 
+/// A picture of the framebuffer on its way from the render queue to the main
+/// actor, which decides whether it may still be shown.
+private enum StandardFramebufferFrame: @unchecked Sendable {
+    /// A display surface holding `region` of the framebuffer, or all of it.
+    case surface(CVPixelBuffer, region: FramebufferDamage.Rect?)
+    /// A copy of the whole framebuffer.
+    case image(CGImage)
+}
+
+/// The one more look at the screen that a click or a key press earns: a
+/// screen saver or a sleeping display shows no lock screen until something
+/// wakes it, and the first look may be over by then.
+private enum AppleLoginVisionInputRecheck {
+    /// Input hasn't asked for it yet.
+    case available
+    /// Input came before the first look was over; look again once it is.
+    case requested
+    /// Spent, for this connection.
+    case used
+}
+
 private struct AppleLoginVisionOutcome: Sendable {
     let analysis: AppleLoginTextAnalysis?
     let errorDescription: String?
@@ -314,6 +335,34 @@ enum StandardFramebufferPresentationPolicy {
                 return false
             }
         }
+    }
+
+    /// The top edges of the first and last pieces of an update that draw an
+    /// area afresh, from which ``FramebufferPublishPacer`` tells where one
+    /// run of pieces ends and the next begins. Nil when there is none: a
+    /// refinement of an area drawn just before has no place of its own in
+    /// the order the pieces come in, and tables and other records that are
+    /// not pixels draw nothing.
+    static func runOrderTops(
+        _ rects: [(FramebufferRect, Data)]
+    ) -> (first: Int, last: Int)? {
+        var first: Int?
+        var last: Int?
+        for (rect, payload) in rects {
+            switch rect.encoding {
+            case .appleMultiVariantScreenshare:
+                guard payload.count >= 5,
+                      payload[payload.startIndex + 4] == 0 else { continue }
+            case .raw, .zlib, .zrle, .tight, .copyRect:
+                break
+            default:
+                continue
+            }
+            if first == nil { first = Int(rect.y) }
+            last = Int(rect.y)
+        }
+        guard let first, let last else { return nil }
+        return (first, last)
     }
 }
 
@@ -735,6 +784,21 @@ final class OrderedMediaPacketCoalescer: @unchecked Sendable {
 /// // In SwiftUI:
 /// RemoteDesktopView(session: session)
 /// ```
+/// One of the remote computer's displays, as it announced it.
+public struct VNCRemoteDisplay: Sendable, Equatable, Identifiable {
+    /// The computer's own identifier for the display, which
+    /// ``VNCConfiguration/preferredDisplayID`` takes.
+    public let id: UInt32
+    /// Where the display is in the arrangement of all of them, and how
+    /// large, in pixels, with the top left of the arrangement at the origin.
+    public let frame: CGRect
+
+    public init(id: UInt32, frame: CGRect) {
+        self.id = id
+        self.frame = frame
+    }
+}
+
 @MainActor
 @Observable
 public final class VNCSession {
@@ -848,6 +912,69 @@ public final class VNCSession {
     /// other server ignores the key code and reads the keysym.
     public private(set) var serverTakesKeyCodes = false
 
+    /// Whether key events reach the server by their place, as PC scan codes:
+    /// QEMU's console, once it has said it takes them. A key sent with a key
+    /// code goes as the key in the same place on a PC keyboard, and the
+    /// virtual machine's keyboard layout decides what it types; one sent
+    /// without goes as the key that types it on a US keyboard.
+    public private(set) var serverTakesScanCodes = false
+
+    /// The pause between keys typed in one go, on a server that mistypes
+    /// keys sent faster than it applies them. TightVNC and UltraVNC, on
+    /// Windows, inject each key as it arrives and read the keyboard's state
+    /// back before Windows has caught up, so a burst of keys comes out with
+    /// capitals small and keys missing after ";" or ".". Measured against
+    /// both, 7 ms between keys was enough and 5 ms was not; this leaves
+    /// room for a network that bunches packets together.
+    nonisolated static let typedKeyPause: UInt64 = 15_000_000
+
+    /// The pause next to a character outside ASCII. Windows servers type one
+    /// that is not on the keyboard layout as a Unicode packet, and packets
+    /// that reach the application close together take one another's
+    /// character. TightVNC, busy sending the screen as well, turned "ŞĞÜÖ"
+    /// into "ÖÖÖÖ" with 15 ms between them and still swapped a letter now
+    /// and then with 40 ms.
+    nonisolated static let typedCharacterPause: UInt64 = 80_000_000
+
+    /// The pause between the keys of a password typed into a Mac's login
+    /// window, which takes keys in order.
+    nonisolated static let passwordKeyPause: UInt64 = 5_000_000
+
+    /// Whether keys typed in one go need ``typedKeyPause`` between them:
+    /// everywhere but on a Mac, which applies a burst of keys in order, and
+    /// over another protocol, which paces keys itself.
+    private var pausesBetweenTypedKeys: Bool {
+        !serverUsesAppleModifierConvention && configuration.foreignSession == nil
+    }
+
+    /// Lets the server catch up between two characters typed in one go,
+    /// where it needs that. Keys typed by hand are far enough apart already.
+    public func pauseBetweenTypedKeys(after previous: UInt32, before next: UInt32) {
+        guard connectionState.isConnected, transportSession != nil,
+              pausesBetweenTypedKeys else { return }
+        enqueueInput(.pause(nanoseconds: Self.typedKeyPause(after: previous, before: next)))
+    }
+
+    nonisolated static func typedKeyPause(after previous: UInt32, before next: UInt32) -> UInt64 {
+        func isASCIIOrKey(_ keysym: UInt32) -> Bool { keysym < 0x80 || (0xFF00...0xFFFF).contains(keysym) }
+        return isASCIIOrKey(previous) && isASCIIOrKey(next) ? typedKeyPause : typedCharacterPause
+    }
+
+    /// Whether letters of Latin-1 go as Unicode keysyms. UltraVNC drops a
+    /// Latin-1 keysym whose character is not on the keyboard layout, such as
+    /// "é" on a US one, but types the same character as a Unicode keysym.
+    /// It is told apart by its own security types, 17 and 117.
+    private var sendsLatin1AsUnicode = false
+
+    /// The keysym to send for one the caller gave.
+    private func outgoingKeysym(_ keysym: UInt32) -> UInt32 {
+        sendsLatin1AsUnicode ? Self.unicodeKeysym(forLatin1: keysym) : keysym
+    }
+
+    nonisolated static func unicodeKeysym(forLatin1 keysym: UInt32) -> UInt32 {
+        (0xA0...0xFF).contains(keysym) ? 0x0100_0000 | keysym : keysym
+    }
+
     /// Number of independently decoded Apple video displays in the current
     /// media generation.
     public private(set) var activeVideoDisplayCount: Int = 1
@@ -856,6 +983,9 @@ public final class VNCSession {
     /// ordered as announced by the server (primary first). Standard mode uses
     /// these to present only the number of displays selected by the user.
     private(set) var remoteDisplayRegions: [CGRect] = []
+    /// The remote computer's displays, in the order it announced them.
+    /// Empty until it has, and for a server that does not.
+    public private(set) var remoteDisplays: [VNCRemoteDisplay] = []
     @ObservationIgnored
     private var remoteDisplayRegionByID: [UInt32: CGRect] = [:]
     @ObservationIgnored
@@ -952,9 +1082,26 @@ public final class VNCSession {
             guard oldValue != suspendsDisplayPresentation else { return }
             videoBandRenderer.setPresentationSuspended(suspendsDisplayPresentation)
             secondaryVideoBandRenderer.setPresentationSuspended(suspendsDisplayPresentation)
-            if !suspendsDisplayPresentation, renderer != nil {
-                scheduleTrailingSnapshot(interval: 0)
+            if !suspendsDisplayPresentation {
+                requestFramebufferPublish()
             }
+        }
+    }
+
+    /// While `true`, remote sound is not played: what arrives is dropped,
+    /// the iOS audio session is let go of, and playback starts afresh once
+    /// this is cleared. The connection and its picture are not affected.
+    ///
+    /// For a host that declares the `audio` background mode, which keeps an
+    /// app running in the background for as long as it plays: set while the
+    /// app is put away with nothing that should go on sounding, the session
+    /// stops playing, and the app can be suspended as one without the mode
+    /// would be.
+    @ObservationIgnored
+    public var suspendsRemoteAudio: Bool = false {
+        didSet {
+            guard oldValue != suspendsRemoteAudio else { return }
+            remoteAudioPlayer?.setSuspended(suspendsRemoteAudio)
         }
     }
 
@@ -965,11 +1112,13 @@ public final class VNCSession {
     /// frames would otherwise sit unpresented until the next network delta,
     /// which on a static remote screen never comes.
     public func reconcileDisplayPresentation() {
+        let wasSuspended = suspendsDisplayPresentation
         suspendsDisplayPresentation = false
         videoBandRenderer.presentPendingBandsIfAny()
         secondaryVideoBandRenderer.presentPendingBandsIfAny()
-        if renderer != nil, trailingSnapshotTask == nil {
-            scheduleTrailingSnapshot(interval: 0)
+        // Lifting a suspension has asked for the framebuffer already.
+        if !wasSuspended {
+            requestFramebufferPublish()
         }
     }
 
@@ -1006,6 +1155,10 @@ public final class VNCSession {
     private var appleLoginVisionPromptOffered = false
     @ObservationIgnored
     private var appleLoginVisionHighPerformanceGeneration: UInt64?
+    @ObservationIgnored
+    private var appleLoginVisionInputRecheck = AppleLoginVisionInputRecheck.available
+    @ObservationIgnored
+    private var appleLoginVisionKeysTypedSinceRecheck = false
     @ObservationIgnored
     var appleLoginVisionAnalysisOverrideForTesting:
         (@Sendable () throws -> AppleLoginTextAnalysis)?
@@ -1085,6 +1238,7 @@ public final class VNCSession {
     private struct StandardDesktopSize: Equatable {
         var width: UInt16
         var height: UInt16
+        var scalePercent: Int?
     }
     /// Latest viewport reported while size updates were suspended.
     @ObservationIgnored
@@ -1110,6 +1264,12 @@ public final class VNCSession {
     /// one, and must never share its decoder or band compositor.
     @ObservationIgnored
     public let secondaryVideoBandRenderer = VideoBandLayerRenderer()
+    /// Shows the framebuffer of a Standard or plain VNC connection when the
+    /// configuration asks for
+    /// ``VNCConfiguration/FramebufferPresentation/layer``. A host adds its
+    /// layer to a view and gives it a frame; the session fills it.
+    @ObservationIgnored
+    public let framebufferPresenter = FramebufferSurfacePresenter()
 
     /// How many pictures each video source of each display has decoded.
     ///
@@ -1155,12 +1315,15 @@ public final class VNCSession {
     private var standardFramebufferGeometrySequence: UInt64 = 0
     @ObservationIgnored
     private var lastFramebufferRenderDiagnosticNanos: UInt64 = 0
-    /// When the last framebuffer image was published to `currentImage`;
-    /// drives the publish-only targetFrameRate throttle.
+    /// Decides, on the render queue, when a changed framebuffer is shown.
     @ObservationIgnored
-    private var lastImagePublishNanos: UInt64 = 0
+    private lazy var framebufferPublishScheduler = FramebufferPublishScheduler(
+        queue: framebufferRenderQueue,
+        timing: framebufferPublishTiming)
+    /// How this connection's server delivers framebuffer updates. Every
+    /// connection starts by asking for each one.
     @ObservationIgnored
-    private var trailingSnapshotTask: Task<Void, Never>?
+    private var framebufferUpdateDelivery = FramebufferUpdateDelivery.requested
     @ObservationIgnored
     private var initialFramePresentationTracker =
         StandardInitialFramePresentationTracker()
@@ -1237,6 +1400,8 @@ public final class VNCSession {
     /// A deliberate ``connect(credentials:)`` or ``retryConnection()``
     /// clears it.
     public private(set) var endedByRemoteUser = false
+    /// Why the server ended the session, when it said.
+    public private(set) var remoteEndReason: String?
     #if canImport(UIKit)
     @ObservationIgnored
     private var backgroundLifecycleTask: Task<Void, Never>?
@@ -1343,6 +1508,7 @@ public final class VNCSession {
         consecutiveMediaStreamRestarts = 0
         automaticRecoveryDeclined = false
         endedByRemoteUser = false
+        remoteEndReason = nil
         highPerformanceFallbackReason = nil
         connectionState = .connecting
         connectionPhaseDescription = String(localized: "Opening connection…", bundle: .module)
@@ -1358,6 +1524,8 @@ public final class VNCSession {
         appleMediaTilesPerFrameOverride = nil
         lastError = nil
         currentImage = nil
+        framebufferPresenter.clear()
+        leftOverFramebufferPictureSize = nil
         remoteCursor = nil
         remoteCursorPresence = .undescribed
         negotiatedCursorRendering = nil
@@ -1370,6 +1538,7 @@ public final class VNCSession {
         serverCapabilities = nil
         activeVideoDisplayCount = 1
         remoteDisplayRegions = []
+        remoteDisplays = []
         remoteDisplayRegionByID = [:]
         remoteDisplayRegionOrder = []
         invalidateStandardFramebufferPresentation()
@@ -1451,6 +1620,8 @@ public final class VNCSession {
         framebuffer = nil
         renderer = nil
         currentImage = nil
+        framebufferPresenter.clear()
+        leftOverFramebufferPictureSize = nil
         remoteCursor = nil
         remoteCursorPresence = .undescribed
         negotiatedCursorRendering = nil
@@ -1463,6 +1634,7 @@ public final class VNCSession {
         serverCapabilities = nil
         activeVideoDisplayCount = 1
         remoteDisplayRegions = []
+        remoteDisplays = []
         remoteDisplayRegionByID = [:]
         remoteDisplayRegionOrder = []
         invalidateStandardFramebufferPresentation()
@@ -1495,6 +1667,7 @@ public final class VNCSession {
         // were waiting for.
         automaticRecoveryDeclined = false
         endedByRemoteUser = false
+        remoteEndReason = nil
         scheduleReconnect(immediate: true)
     }
 
@@ -1522,6 +1695,7 @@ public final class VNCSession {
         consecutiveMediaStreamRestarts = 0
         automaticRecoveryDeclined = false
         endedByRemoteUser = false
+        remoteEndReason = nil
 
         // Mirror the proven media-bootstrap recovery path: close the old
         // transport while the reconnect task performs ordered cleanup and
@@ -1596,14 +1770,40 @@ public final class VNCSession {
         }
     }
 
+    /// Type the active connection's password into whatever has the focus on
+    /// the remote screen, and nothing else: no click to focus a field,
+    /// nothing selected or deleted first, no Return after. A sign-in dialog,
+    /// a terminal and a web page each want something different around the
+    /// password, so that is left to the user. Modifiers are let go first,
+    /// so that keys still held for the shortcut that asked for the password
+    /// don't change what is typed.
+    public func typeSavedPassword() {
+        guard canSendLoginPassword, let password = activeCredentials?.password else { return }
+        logger.info("Typing the saved password")
+        lastLoginPasswordDeliveryNanos = DispatchTime.now().uptimeNanoseconds
+        sendPasswordInputEvents(Self.loginPasswordInputEvents(
+            password: password, pacedAsTypedText: pausesBetweenTypedKeys, pressesReturn: false))
+    }
+
     private func sendLoginPasswordNow(_ password: String) {
         logger.info("Sending approved login password input")
         lastLoginPasswordDeliveryNanos = DispatchTime.now().uptimeNanoseconds
 
         let focusX = UInt16(clamping: framebufferWidth / 2)
         let focusY = UInt16(clamping: framebufferHeight / 2)
-        let events = Self.loginPasswordFocusInputEvents(x: focusX, y: focusY)
-            + Self.loginPasswordInputEvents(password: password)
+        // Select All is Command-A on a Mac and Control-A everywhere else;
+        // the Windows key and A opens Quick Settings on Windows 11.
+        let selectAllModifier = serverUsesAppleModifierConvention
+            ? KeyboardInputHandler.keysymSuperL : KeyboardInputHandler.keysymControlL
+        sendPasswordInputEvents(Self.loginPasswordFocusInputEvents(
+            x: focusX, y: focusY, selectAllModifier: selectAllModifier)
+            + Self.loginPasswordInputEvents(
+                password: password, pacedAsTypedText: pausesBetweenTypedKeys))
+    }
+
+    /// Sends a password's keys, and the clicks and pauses around them, in
+    /// order through the input queue.
+    private func sendPasswordInputEvents(_ events: [SessionInputEvent]) {
         for event in events {
             switch event {
             case .key(let downFlag, let keysym):
@@ -1612,7 +1812,7 @@ public final class VNCSession {
                 enqueueInput(event)
             case .pointer(let buttonMask, let x, let y):
                 sendPointerEvent(buttonMask: buttonMask, x: x, y: y)
-            case .scroll, .gesture, .clipboard, .fileTransfer, .clipboardRequest,
+            case .scroll, .gesture, .trackpadGesture, .clipboard, .fileTransfer, .clipboardRequest,
                  .sharedClipboard, .curtain, .keyboardInputSource:
                 assertionFailure("Unexpected event in login password sequence")
             }
@@ -1627,17 +1827,18 @@ public final class VNCSession {
     /// behind, and a later confirmed send must replace it, never append.
     nonisolated static func loginPasswordFocusInputEvents(
         x: UInt16,
-        y: UInt16
+        y: UInt16,
+        selectAllModifier: UInt32 = KeyboardInputHandler.keysymSuperL
     ) -> [SessionInputEvent] {
         [
             .pointer(buttonMask: 0, x: x, y: y),
             .pointer(buttonMask: 1, x: x, y: y),
             .pointer(buttonMask: 0, x: x, y: y),
             .pause(nanoseconds: 150_000_000),
-            .key(downFlag: true, keysym: KeyboardInputHandler.keysymSuperL),
+            .key(downFlag: true, keysym: selectAllModifier),
             .key(downFlag: true, keysym: 0x61),
             .key(downFlag: false, keysym: 0x61),
-            .key(downFlag: false, keysym: KeyboardInputHandler.keysymSuperL),
+            .key(downFlag: false, keysym: selectAllModifier),
             .key(downFlag: true, keysym: KeyboardInputHandler.keysymBackspace),
             .key(downFlag: false, keysym: KeyboardInputHandler.keysymBackspace),
             .pause(nanoseconds: 50_000_000),
@@ -1645,12 +1846,15 @@ public final class VNCSession {
     }
 
     /// Construct the exact ordered input sequence used by
-    /// ``sendLoginPassword()``. Modifier releases prevent a locally held or
+    /// ``sendLoginPassword()``, and without the Return by
+    /// ``typeSavedPassword()``. Modifier releases prevent a locally held or
     /// remotely latched modifier from changing the password, while a small
     /// delay after each complete key tap gives login windows time to process
     /// secure text input without separating a key-down from its key-up.
     nonisolated static func loginPasswordInputEvents(
-        password: String
+        password: String,
+        pacedAsTypedText: Bool = false,
+        pressesReturn: Bool = true
     ) -> [SessionInputEvent] {
         let modifierKeysyms: [UInt32] = [
             KeyboardInputHandler.keysymCapsLock,
@@ -1663,22 +1867,19 @@ public final class VNCSession {
             KeyboardInputHandler.keysymAltR,
             KeyboardInputHandler.keysymShiftR,
         ]
-        let interKeyDelayNanoseconds: UInt64 = 5_000_000
         var events = modifierKeysyms.map {
             SessionInputEvent.key(downFlag: false, keysym: $0)
         }
 
-        func appendKeyTap(_ keysym: UInt32) {
-            guard keysym != 0 else { return }
+        let keysyms = password.map { KeyboardInputHandler.keysymForCharacter($0) }.filter { $0 != 0 }
+            + (pressesReturn ? [KeyboardInputHandler.keysymReturn] : [])
+        for (index, keysym) in keysyms.enumerated() {
             events.append(.key(downFlag: true, keysym: keysym))
             events.append(.key(downFlag: false, keysym: keysym))
-            events.append(.pause(nanoseconds: interKeyDelayNanoseconds))
+            let next = index + 1 < keysyms.count ? keysyms[index + 1] : keysym
+            events.append(.pause(nanoseconds: pacedAsTypedText
+                ? typedKeyPause(after: keysym, before: next) : passwordKeyPause))
         }
-
-        for character in password {
-            appendKeyTap(KeyboardInputHandler.keysymForCharacter(character))
-        }
-        appendKeyTap(KeyboardInputHandler.keysymReturn)
         return events
     }
 
@@ -1698,7 +1899,7 @@ public final class VNCSession {
             )
         }
 
-        enqueueInput(.key(downFlag: downFlag, keysym: key))
+        enqueueInput(.key(downFlag: downFlag, keysym: outgoingKeysym(key)))
     }
 
     /// Send a key event for a key known by its position on the keyboard.
@@ -1710,7 +1911,16 @@ public final class VNCSession {
     ///     this key, which keeps shortcuts and key repeat faithful.
     public func sendKeyEvent(downFlag: Bool, key: UInt32, keyCode: UInt16) {
         guard connectionState.isConnected, transportSession != nil else { return }
-        enqueueInput(.physicalKey(downFlag: downFlag, keysym: key, keyCode: keyCode))
+
+        if isTraceEnabled {
+            diagnostics.protocolTrace.recordSent(
+                type: "KeyEvent",
+                data: ClientMessage.keyEvent(downFlag: downFlag, key: key).serialize(),
+                details: "key=0x\(String(key, radix: 16)) code=\(keyCode) down=\(downFlag)"
+            )
+        }
+
+        enqueueInput(.physicalKey(downFlag: downFlag, keysym: outgoingKeysym(key), keyCode: keyCode))
     }
 
     /// Send a pointer (mouse/touch) event to the VNC server.
@@ -1766,6 +1976,22 @@ public final class VNCSession {
         }
 
         enqueueInput(.gesture(event))
+    }
+
+    /// Send a pinch, a turn, a smart zoom or a Look Up as a Mac's own
+    /// trackpad makes them. Only Apple's server takes them; others are sent
+    /// nothing.
+    public func sendTrackpadGesture(_ gesture: AppleTrackpadGesture) {
+        guard connectionState.isConnected, transportSession != nil else { return }
+
+        if isTraceEnabled {
+            diagnostics.protocolTrace.recordSent(
+                type: "TrackpadGesture",
+                data: ClientMessage.appleTrackpadGesture(gesture).serialize(),
+                details: "\(gesture)")
+        }
+
+        enqueueInput(.trackpadGesture(gesture))
     }
 
     /// Send clipboard text to the VNC server.
@@ -1945,12 +2171,17 @@ public final class VNCSession {
     /// a real screen leaves it as it is. It works in every quality mode,
     /// and does nothing with a Mac, whose client-sized displays are made by
     /// ``updateRemoteDisplaySize(viewSize:displayScale:)``.
-    public func requestStandardDesktopSize(_ size: CGSize) {
+    ///
+    /// - Parameter scalePercent: How large a Remote Desktop session is to
+    ///   draw what is on the desktop, in percent of its normal size. A VNC
+    ///   server is not told.
+    public func requestStandardDesktopSize(_ size: CGSize, scalePercent: Int? = nil) {
         guard size.width.isFinite, size.height.isFinite,
               size.width >= 1, size.height >= 1 else { return }
         let wanted = StandardDesktopSize(
             width: UInt16(min(max(size.width.rounded(), 64), 16384)),
-            height: UInt16(min(max(size.height.rounded(), 64), 16384)))
+            height: UInt16(min(max(size.height.rounded(), 64), 16384)),
+            scalePercent: scalePercent)
         guard wanted != wantedStandardDesktopSize else { return }
         wantedStandardDesktopSize = wanted
         guard connectionState.isConnected, let transport = transportSession else { return }
@@ -1963,7 +2194,8 @@ public final class VNCSession {
                       self.transportSession === transport,
                       self.connectionState.isConnected else { return }
                 try await transport.requestStandardDesktopSize(
-                    pixelWidth: wanted.width, pixelHeight: wanted.height)
+                    pixelWidth: wanted.width, pixelHeight: wanted.height,
+                    scalePercent: wanted.scalePercent)
             } catch is CancellationError {
                 return
             } catch {
@@ -2118,6 +2350,13 @@ public final class VNCSession {
         if serverTakesKeyCodes != handshake.usesAppleKeyEvents {
             serverTakesKeyCodes = handshake.usesAppleKeyEvents
         }
+        // Each connection says again, after the handshake, if it takes them.
+        if serverTakesScanCodes {
+            serverTakesScanCodes = false
+        }
+        sendsLatin1AsUnicode = handshake.offeredSecurityTypes.contains {
+            $0.rawValue == 17 || $0.rawValue == 117
+        }
     }
 
     var liveMediaDebugSnapshot: (submitted: UInt64, outputs: UInt64) {
@@ -2154,6 +2393,10 @@ public final class VNCSession {
                 upload: await transport.supportsAppleFileUpload,
                 download: await transport.supportsAppleFileDownload)
             await handleServerInit(serverInit)
+
+        case .framebufferUpdateDelivery(let delivery):
+            guard transportSession === transport else { return }
+            framebufferUpdateDelivery = delivery
 
         case .framebufferUpdate(let rects):
             // Returning the credit below requests the next incremental frame.
@@ -2233,8 +2476,17 @@ public final class VNCSession {
                 endedByRemoteUser = true
             }
 
+        case .sessionEnded(let reason):
+            logger.info("The server ended the session: \(reason)")
+            endedByRemoteUser = true
+            remoteEndReason = reason
+
         case .desktopLayout(let layout):
             await updateRemoteDisplayRegions(layout.screens)
+
+        case .takesScanCodes:
+            logger.info("The server takes keys by scan code")
+            serverTakesScanCodes = true
 
         case .mediaStreamOffer(let offer):
             noteAppleServerProtocolObserved()
@@ -2395,6 +2647,14 @@ public final class VNCSession {
 
     func updateRemoteDisplayRegions(_ screens: [RFBScreenLayout]) async {
         guard !screens.isEmpty else { return }
+        let shownRegion = presentedFramebufferSurfaceRegion
+        defer { showFramebufferAgainIfRegionChanged(from: shownRegion) }
+        remoteDisplays = screens.map {
+            VNCRemoteDisplay(id: $0.id, frame: CGRect(
+                x: Int($0.x), y: Int($0.y),
+                width: Int($0.width), height: Int($0.height)))
+        }
+        let screens = withShownDisplayFirst(screens, id: \.id)
         remoteDisplayRegionByID.removeAll(keepingCapacity: true)
         remoteDisplayRegionOrder = screens.map(\.id)
         remoteDisplayRegions = screens.map {
@@ -2412,6 +2672,15 @@ public final class VNCSession {
         _ displays: [AppleDisplayInfo]
     ) async {
         guard !displays.isEmpty else { return }
+        let shownRegion = presentedFramebufferSurfaceRegion
+        defer { showFramebufferAgainIfRegionChanged(from: shownRegion) }
+        remoteDisplays = displays.compactMap { display in
+            guard display.width > 0, display.height > 0 else { return nil }
+            return VNCRemoteDisplay(id: display.displayIndex, frame: CGRect(
+                x: Int(display.originX), y: Int(display.originY),
+                width: Int(display.width), height: Int(display.height)))
+        }
+        let displays = withShownDisplayFirst(displays, id: \.displayIndex)
         remoteDisplayRegionByID.removeAll(keepingCapacity: true)
         remoteDisplayRegionOrder = displays.map(\.displayIndex)
         remoteDisplayRegions = displays.compactMap { display in
@@ -2426,6 +2695,30 @@ public final class VNCSession {
         }
         await installDeferredFramebufferFromRemoteDisplayLayoutIfPossible()
         applyDiscoveredRemoteMediaGeometry()
+    }
+
+    /// The display one-display mode is to show, if one was chosen. Only
+    /// Standard connections choose: High Performance shows the first
+    /// display, as it always has, or one the Mac makes for this client.
+    var shownDisplayPreference: UInt32? {
+        guard configuration.displayCount == 1,
+              configuration.videoQualityMode != .adaptive else { return nil }
+        return configuration.preferredDisplayID
+    }
+
+    /// Displays in the order they were announced, but for the one being
+    /// shown, which goes first: one display is the first of them to
+    /// everything that presents the picture. The transport chooses it by
+    /// the same rule, and a display that is not there leaves the order alone.
+    private func withShownDisplayFirst<Display>(
+        _ displays: [Display], id: (Display) -> UInt32
+    ) -> [Display] {
+        guard let preferred = shownDisplayPreference,
+              let index = displays.firstIndex(where: { id($0) == preferred }),
+              index > 0 else { return displays }
+        var ordered = displays
+        ordered.insert(ordered.remove(at: index), at: 0)
+        return ordered
     }
 
     /// ServerInit is the full physical desktop union, while Apple's media
@@ -2472,6 +2765,10 @@ public final class VNCSession {
                 return primary
             }
             return Self.composite(primary, secondary, regions: presentedVideoDisplayRegions) ?? primary
+        }
+        if configuration.framebufferPresentation == .layer {
+            // What is on screen, which is already the selected display.
+            return framebufferPresenter.snapshotImage()
         }
         guard let image = currentImage else { return nil }
         guard let region = presentedFramebufferRegion else { return image }
@@ -2529,10 +2826,21 @@ public final class VNCSession {
     }
 
     public var presentedFramebufferSize: CGSize {
-        presentedFramebufferRegion?.size ?? CGSize(
+        if let leftOverFramebufferPictureSize {
+            return leftOverFramebufferPictureSize
+        }
+        return presentedFramebufferRegion?.size ?? CGSize(
             width: framebufferWidth,
             height: framebufferHeight)
     }
+
+    /// The size of the picture that a connection which has ended left on
+    /// the layer, until another picture replaces it or it is taken away.
+    ///
+    /// With the connection goes what was known of the displays, and the
+    /// picture of the one display that was chosen would be laid out in the
+    /// shape of all of them, stretched, for as long as a reconnect takes.
+    private var leftOverFramebufferPictureSize: CGSize?
 
     public var presentedVideoDisplayRegions: [CGRect] {
         let count = max(1, activeVideoDisplayCount)
@@ -2631,15 +2939,11 @@ public final class VNCSession {
         }
         let presentationGeneration = framebufferPresentationGeneration
 
-        // Publish-only throttle: rects are always applied (persistent codec
-        // state) and the transport credit is always returned, but the
-        // full-framebuffer snapshot + image publish is capped at
-        // targetFrameRate. A trailing snapshot guarantees the final state
-        // always renders after a burst.
-        let publishInterval = UInt64(
-            1_000_000_000 / max(1, configuration.targetFrameRate))
+        // Rectangles are always applied, because codecs keep state from one
+        // to the next, and the transport's credit is always returned.
+        // Showing the result is decided apart from that, on the render queue:
+        // see FramebufferPublishPacer.
         let renderStarted = DispatchTime.now().uptimeNanoseconds
-        let publishDue = renderStarted &- lastImagePublishNanos >= publishInterval
         let carriesFramebufferPixels = StandardFramebufferPresentationPolicy
             .carriesFramebufferPixels(renderRects)
         let initialFramePresentationAllowed = initialFramePresentationTracker
@@ -2648,18 +2952,47 @@ public final class VNCSession {
                 framebufferWidth: framebufferWidth,
                 framebufferHeight: framebufferHeight,
                 displayRegions: remoteDisplayRegions)
+        // Control-only DCT type 2 carries quantization tables, not pixels. It
+        // must never show the newly allocated black framebuffer.
+        let presentable = carriesFramebufferPixels
+            && initialFramePresentationAllowed
+        if presentable {
+            // Set before the batch is handed over: a picture made from it
+            // can reach the main actor ahead of this function's own return.
+            standardFramebufferHasPresentablePixels = true
+        }
+        // A screen that may not change is brought up to date when it may
+        // again, and nothing is copied for it until then.
         let displaySuspended = suspendsDisplayPresentation
             || VNCPresentationPolicy.isPresentationProhibited()
-        let takeSnapshot = publishDue
-            && carriesFramebufferPixels
-            && initialFramePresentationAllowed
-            && !displaySuspended
+        let publish = presentable && !displaySuspended
+            ? makeFramebufferPublish(
+                renderer: renderer,
+                generation: presentationGeneration)
+            : nil
+        let completeness: FramebufferPublishPacer.Completeness =
+            framebufferUpdateDelivery == .pushedInParts ? .partial : .whole
+        let runOrderTops = StandardFramebufferPresentationPolicy
+            .runOrderTops(renderRects)
+        let scheduler = framebufferPublishScheduler
+        let timing = framebufferPublishTiming
         let result = await withCheckedContinuation { continuation in
             framebufferRenderQueue.async {
-                continuation.resume(
-                    returning: renderer.applyBatch(
-                        renderRects,
-                        snapshot: takeSnapshot))
+                scheduler.timing = timing
+                if let runOrderTops {
+                    // Before the pieces are applied: when they begin a new
+                    // run, the picture to show is the one they would draw
+                    // over.
+                    scheduler.willApply(
+                        completeness,
+                        firstTop: runOrderTops.first,
+                        lastTop: runOrderTops.last)
+                }
+                let result = renderer.applyBatch(renderRects, snapshot: false)
+                if let publish {
+                    scheduler.noteUpdate(completeness, takePicture: publish)
+                }
+                continuation.resume(returning: result)
             }
         }
         // The old renderer must finish its serial codec work, but a transport
@@ -2667,9 +3000,6 @@ public final class VNCSession {
         guard transportSession === transport,
               framebufferPresentationGeneration == presentationGeneration,
               self.renderer === renderer else { return false }
-        if carriesFramebufferPixels && initialFramePresentationAllowed {
-            standardFramebufferHasPresentablePixels = true
-        }
         let renderFinished = DispatchTime.now().uptimeNanoseconds
         let renderMilliseconds = (renderFinished &- renderStarted) / 1_000_000
         if renderMilliseconds >= 100,
@@ -2681,7 +3011,7 @@ public final class VNCSession {
             let encodings = renderRects.map { String(describing: $0.0.encoding) }
                 .joined(separator: ",")
             logger.info(
-                "Framebuffer decode/snapshot=\(renderMilliseconds)ms "
+                "Framebuffer decode=\(renderMilliseconds)ms "
                     + "rects=\(renderRects.count) payload=\(payloadBytes)B "
                     + "encodings=\(encodings)")
         }
@@ -2692,27 +3022,6 @@ public final class VNCSession {
         if let width = result.resizedWidth,
            let height = result.resizedHeight {
             await applyDesktopResizeMetadata(width: width, height: height)
-        }
-        // Delivery-time recheck: the device can lock while applyBatch runs on
-        // the render queue, making the pre-render gate sample stale. A
-        // suppressed image falls through to the trailing-snapshot path, whose
-        // task re-gates itself at publish time.
-        if let image = result.image,
-           !suspendsDisplayPresentation,
-           !VNCPresentationPolicy.isPresentationProhibited() {
-            trailingSnapshotTask?.cancel()
-            trailingSnapshotTask = nil
-            currentImage = image
-            lastImagePublishNanos = DispatchTime.now().uptimeNanoseconds
-            considerAppleLoginVisionFrame(
-                .image(image),
-                source: "Standard framebuffer snapshot")
-        } else if (carriesFramebufferPixels && initialFramePresentationAllowed)
-                    || displaySuspended {
-            // Control-only DCT type 2 carries quantization tables, not pixels.
-            // It must never publish the newly allocated black framebuffer or
-            // anchor an image timer before the first image arrives.
-            scheduleTrailingSnapshot(interval: publishInterval)
         }
         switch result.cursorUpdate {
         case .shape(let cursor):
@@ -2979,6 +3288,18 @@ public final class VNCSession {
 
     private func handleDisconnected() {
         logger.info("Disconnected")
+        let willReconnect = reconnectTask != nil || Self.canRecoverConnection(
+            intentionallyDisconnected: intentionallyDisconnected,
+            endedByRemoteUser: endedByRemoteUser,
+            hasEstablishedConnection: hasEstablishedConnection,
+            hasCredentials: activeCredentials != nil,
+            policy: configuration.reconnectionPolicy)
+        // Told before the teardown, because a file upload decides there whether
+        // the lost socket is a blip worth waiting out or the end of the copy.
+        // A reconnect already under way has said so, with its own attempt.
+        if willReconnect, !connectionState.isReconnecting {
+            connectionState = .reconnecting(attempt: 1, delay: 0)
+        }
         cleanupTransport(clearCredentials: intentionallyDisconnected)
 
         // A manual configuration restart or media-bootstrap recovery already
@@ -2991,12 +3312,7 @@ public final class VNCSession {
             // Not a fault to recover from, now or on a later foreground edge.
             automaticRecoveryDeclined = true
         }
-        guard !intentionallyDisconnected,
-              !endedByRemoteUser,
-              hasEstablishedConnection,
-              activeCredentials != nil,
-              configuration.reconnectionPolicy.isEnabled,
-              configuration.reconnectionPolicy.maximumAttempts > 0 else {
+        guard willReconnect else {
             connectionState = .disconnected
             return
         }
@@ -3020,6 +3336,23 @@ public final class VNCSession {
         #endif
 
         scheduleReconnect()
+    }
+
+    /// The same gate `handleDisconnected` uses to choose between a reconnect
+    /// and a terminal close, lifted out so the teardown can be told first.
+    private static func canRecoverConnection(
+        intentionallyDisconnected: Bool,
+        endedByRemoteUser: Bool,
+        hasEstablishedConnection: Bool,
+        hasCredentials: Bool,
+        policy: VNCReconnectionPolicy
+    ) -> Bool {
+        !intentionallyDisconnected
+            && !endedByRemoteUser
+            && hasEstablishedConnection
+            && hasCredentials
+            && policy.isEnabled
+            && policy.maximumAttempts > 0
     }
 
     // MARK: - Private: Helpers
@@ -3055,7 +3388,11 @@ public final class VNCSession {
         negotiatedContentEncryption = nil
         serverCapabilities = nil
         activeVideoDisplayCount = 1
+        if configuration.framebufferPresentation == .layer {
+            leftOverFramebufferPictureSize = framebufferPresenter.presentedPixelSize
+        }
         remoteDisplayRegions = []
+        remoteDisplays = []
         remoteDisplayRegionByID = [:]
         remoteDisplayRegionOrder = []
         remoteCursor = nil
@@ -3151,6 +3488,8 @@ public final class VNCSession {
         appleLoginVisionDetected = false
         appleLoginVisionPromptOffered = false
         appleLoginVisionHighPerformanceGeneration = nil
+        appleLoginVisionInputRecheck = .available
+        appleLoginVisionKeysTypedSinceRecheck = false
         appleServerProtocolObserved = false
         cancelScheduledLoginPasswordSend()
         cancelLoginPasswordSendWatchdog()
@@ -3653,6 +3992,64 @@ public final class VNCSession {
         logger.debug("Restarting Apple login Vision after \(reason)")
     }
 
+    /// A Mac asleep or showing its screen saver shows no lock screen until a
+    /// click or a key press wakes it, and the first look at the screen may
+    /// be over by then. So the first click or key press earns one more look,
+    /// after the first one. The pointer moving doesn't wake a Mac from a
+    /// viewer, and would only spend the look. Keys pressed after that are
+    /// someone typing at the lock screen themselves, who is left to it.
+    private func noteInputForAppleLoginVision(_ event: SessionInputEvent) {
+        let mayWake: Bool
+        switch event {
+        case .key(true, _), .physicalKey(true, _, _):
+            // Not the input that asked for the look; one after it.
+            if appleLoginVisionInputRecheck != .available {
+                appleLoginVisionKeysTypedSinceRecheck = true
+            }
+            mayWake = true
+        case .pointer(let buttonMask, _, _):
+            mayWake = buttonMask != 0
+        default:
+            mayWake = false
+        }
+        guard mayWake,
+              appleLoginVisionInputRecheck == .available,
+              configuration.promptForLoginPasswordAtLoginWindow,
+              canSendLoginPassword,
+              !appleLoginPromptTracker.isLoginActive,
+              !appleLoginVisionDetected,
+              !appleLoginVisionPromptOffered else { return }
+        if appleLoginVisionAttemptCount < Self.appleLoginVisionMaximumAttempts
+            || appleLoginVisionTask != nil {
+            appleLoginVisionInputRecheck = .requested
+        } else {
+            startAppleLoginVisionRecheckAfterInput()
+        }
+    }
+
+    /// The first look found no lock screen.
+    private func appleLoginVisionDidGiveUp() {
+        guard appleLoginVisionInputRecheck == .requested else { return }
+        startAppleLoginVisionRecheckAfterInput()
+    }
+
+    /// Look again at the newest picture of the screen, a moment from now so
+    /// that a lock screen woken by the input has appeared. The picture is
+    /// kept: a lock screen that has settled may not send another.
+    private func startAppleLoginVisionRecheckAfterInput() {
+        appleLoginVisionInputRecheck = .used
+        appleLoginVisionRetryTask?.cancel()
+        appleLoginVisionRetryTask = nil
+        appleLoginVisionStabilityTask?.cancel()
+        appleLoginVisionStabilityTask = nil
+        appleLoginVisionAttemptCount = 0
+        appleLoginVisionLastAttemptNanos = DispatchTime.now().uptimeNanoseconds
+        appleLoginVisionGeneration &+= 1
+        logger.debug(
+            "Looking for a lock screen again after input that may have woken it")
+        scheduleAppleLoginVisionRetry(generation: appleLoginVisionGeneration)
+    }
+
     private func startAppleLoginVision(
         _ frame: AppleLoginVisionFrame,
         source: String
@@ -3728,6 +4125,8 @@ public final class VNCSession {
                         + errorText)
                 if attempt < Self.appleLoginVisionMaximumAttempts {
                     self.scheduleAppleLoginVisionRetry(generation: generation)
+                } else {
+                    self.appleLoginVisionDidGiveUp()
                 }
                 return
             }
@@ -3748,6 +4147,11 @@ public final class VNCSession {
                             + "re-prompting")
                     self.ensurePendingLoginPasswordProgress(
                         reason: "lock screen detected")
+                } else if self.appleLoginVisionKeysTypedSinceRecheck {
+                    // Someone is already typing at it.
+                    self.logger.debug(
+                        "Apple lock screen detected after keys were typed "
+                            + "there; not offering the password")
                 } else {
                     self.offerLoginPasswordPrompt(
                         source: "lock screen detected from full-frame Vision")
@@ -3756,6 +4160,7 @@ public final class VNCSession {
                 self.logger.debug(
                     "Apple login Vision exhausted initial full-frame attempts "
                         + "without a high-confidence lock-screen match")
+                self.appleLoginVisionDidGiveUp()
             } else {
                 self.scheduleAppleLoginVisionRetry(generation: generation)
             }
@@ -3953,6 +4358,10 @@ public final class VNCSession {
     }
 
     private func establishTransport(credentials: VNCCredentials) async throws {
+        if let foreignSession = configuration.foreignSession {
+            try await establishForeignTransport(credentials: credentials, factory: foreignSession)
+            return
+        }
         // A custom transport is built fresh here for every attempt: the
         // reconnect loop lands on this path per retry, and the provider
         // contract requires a usable tunnel each time.
@@ -3976,9 +4385,11 @@ public final class VNCSession {
             preferFullQualityVideo: configuration.videoQualityMode == .fullQuality,
             targetFrameRate: configuration.targetFrameRate,
             displayCount: configuration.displayCount,
+            preferredDisplayID: shownDisplayPreference,
             requestsVirtualDisplays:
                 configuration.displaySizingMode == .matchClient,
             virtualDisplayName: configuration.virtualDisplayName,
+            viewerName: configuration.viewerName,
             appleMediaTilesPerFrameOverride:
                 appleMediaTilesPerFrameOverride,
             serverRendersCursor: cursorRendering == .server,
@@ -3987,6 +4398,7 @@ public final class VNCSession {
             securityPolicy: configuration.securityPolicy,
             certificateValidationHandler: configuration.certificateValidationHandler,
             serverKeyValidationHandler: configuration.serverKeyValidationHandler,
+            sessionChoiceHandler: configuration.sessionChoiceHandler,
             requiresServerIdentity: configuration.requiresServerIdentity)
         negotiatedCursorRendering = cursorRendering
         transportSession = transport
@@ -4002,9 +4414,55 @@ public final class VNCSession {
         if let wantedStandardDesktopSize {
             try await transport.requestStandardDesktopSize(
                 pixelWidth: wantedStandardDesktopSize.width,
-                pixelHeight: wantedStandardDesktopSize.height)
+                pixelHeight: wantedStandardDesktopSize.height,
+                scalePercent: wantedStandardDesktopSize.scalePercent)
         }
 
+        startEventProcessing(transport: transport)
+        try await transport.connect()
+    }
+
+    /// A session over another protocol: the transport runs the driver the
+    /// configuration makes, and everything above it is the same.
+    private func establishForeignTransport(
+        credentials: VNCCredentials, factory: ForeignSessionFactory
+    ) async throws {
+        let provider = configuration.transportProvider
+        let host = credentials.host
+        let port = credentials.port
+        let pixelFormat = configuration.effectivePixelFormat
+        let context = ForeignSessionContext(
+            host: host,
+            port: port,
+            username: credentials.username,
+            password: credentials.password,
+            pixelFormat: pixelFormat,
+            certificateValidationHandler: configuration.certificateValidationHandler,
+            openConnection: {
+                let connection: any RFBConnection = if let provider {
+                    try await provider(host, port)
+                } else {
+                    TCPConnection(host: host, port: port)
+                }
+                try await connection.connect()
+                return connection
+            })
+        let transport = TransportSession(
+            host: host,
+            port: port,
+            password: credentials.password,
+            username: credentials.username,
+            preferredPixelFormat: pixelFormat,
+            foreign: factory(context))
+        // The other protocol sends the pointer's shape; it is drawn here.
+        negotiatedCursorRendering = .client
+        transportSession = transport
+        if let wantedStandardDesktopSize {
+            try await transport.requestStandardDesktopSize(
+                pixelWidth: wantedStandardDesktopSize.width,
+                pixelHeight: wantedStandardDesktopSize.height,
+                scalePercent: wantedStandardDesktopSize.scalePercent)
+        }
         startEventProcessing(transport: transport)
         try await transport.connect()
     }
@@ -4100,12 +4558,12 @@ public final class VNCSession {
                         await transport.disconnect()
                     }
                     if !Self.isRetryableConnectionError(error) {
-                        self.cleanupTransport(clearCredentials: false)
                         // A bad password or an unsupported version does not
                         // become correct by dialing again, so this failure is
                         // the user's to resolve and must survive an app switch.
                         self.automaticRecoveryDeclined = true
                         self.connectionState = .failed(error.localizedDescription)
+                        self.cleanupTransport(clearCredentials: false)
                         return
                     }
                 } catch {
@@ -4117,11 +4575,11 @@ public final class VNCSession {
                 }
             }
 
-            self.cleanupTransport(clearCredentials: false)
             self.connectionState = .failed(
                 String(
                     localized: "Couldn’t reconnect after \(maximumAttempts) attempts. Check the network or server, then try again.",
                     bundle: .module))
+            self.cleanupTransport(clearCredentials: false)
         }
     }
 
@@ -4142,6 +4600,29 @@ public final class VNCSession {
 
     var activeTransport: TransportSession? { transportSession }
 
+    /// The transport an in-flight upload should send its next message on.
+    ///
+    /// Nil while a reconnect is between sockets: the old transport is gone and
+    /// the replacement has not finished its handshake. The upload treats that
+    /// as "interrupted", parks itself, and resumes once capabilities return.
+    func uploadTransport() -> TransportSession? { transportSession }
+
+    /// The session lost its socket and is trying to come back. File transfers
+    /// read this to decide whether a dead transport means "retry shortly" or
+    /// "give up".
+    var isReconnecting: Bool { connectionState.isReconnecting }
+
+    /// Puts the session in the state `handleDisconnected` publishes before a
+    /// reconnect, so the file-transfer parking rule can be exercised without a
+    /// live server dropping out.
+    func simulateReconnectingForTesting() {
+        connectionState = .reconnecting(attempt: 1, delay: 0)
+    }
+
+    func setTransportForTesting(_ transport: TransportSession?) {
+        transportSession = transport
+    }
+
     /// Append input to one ordered, bounded pump. Redundant pointer positions
     /// and queued continuous-scroll samples are coalesced while button/key and
     /// gesture lifecycle transitions remain exact.
@@ -4149,6 +4630,7 @@ public final class VNCSession {
         guard connectionState.isConnected,
               let transport = transportSession else { return }
 
+        noteInputForAppleLoginVision(event)
         inputQueue.enqueue(event)
         startInputPumpIfNeeded(transport: transport)
     }
@@ -4184,6 +4666,8 @@ public final class VNCSession {
                     try? await transport.sendScrollEvent(event)
                 case .gesture(let event):
                     try? await transport.sendGestureEvent(event)
+                case .trackpadGesture(let gesture):
+                    try? await transport.sendTrackpadGesture(gesture)
                 case .clipboard(let content):
                     do {
                         try await transport.sendClipboard(content)
@@ -4250,57 +4734,179 @@ public final class VNCSession {
         }
     }
 
-    private func scheduleTrailingSnapshot(interval: UInt64) {
-        guard trailingSnapshotTask == nil,
-              !initialFramePresentationTracker.suppressesPresentation,
-              standardFramebufferHasPresentablePixels,
-              let renderer else { return }
-        let presentationGeneration = framebufferPresentationGeneration
-        let cadenceDelay = interval &- min(
-            interval,
-            DispatchTime.now().uptimeNanoseconds &- lastImagePublishNanos)
-        trailingSnapshotTask = Task { [weak self] in
-            try? await Task.sleep(for: .nanoseconds(Int64(cadenceDelay)))
-            guard let self, !Task.isCancelled else { return }
-            guard self.framebufferPresentationGeneration
-                    == presentationGeneration,
-                  self.renderer === renderer else { return }
-            guard !self.initialFramePresentationTracker.suppressesPresentation
-            else {
-                self.trailingSnapshotTask = nil
-                return
+    // MARK: - Showing the framebuffer
+
+    /// A timing for tests, which must not depend on how busy the machine
+    /// running them is.
+    @ObservationIgnored
+    var framebufferPublishTimingForTesting: FramebufferPublishPacer.Timing?
+
+    /// The timing of ``FramebufferPublishPacer`` for this connection.
+    private var framebufferPublishTiming: FramebufferPublishPacer.Timing {
+        if let framebufferPublishTimingForTesting {
+            return framebufferPublishTimingForTesting
+        }
+        var timing = FramebufferPublishPacer.Timing.forFrameRate(
+            configuration.targetFrameRate)
+        if let quietGap = Self.publishTimingOverrides.quietGap {
+            timing.quietGap = quietGap
+            timing.longestQuietGap = max(quietGap, timing.longestQuietGap)
+        }
+        if let longestQuietGap = Self.publishTimingOverrides.longestQuietGap {
+            timing.longestQuietGap = max(timing.quietGap, longestQuietGap)
+        }
+        if let maximumWait = Self.publishTimingOverrides.maximumWait {
+            timing.maximumWait = maximumWait
+        }
+        if let runInterval = Self.publishTimingOverrides.runInterval {
+            timing.minimumRunInterval = runInterval
+        }
+        return timing
+    }
+
+    /// Developer builds can try other timings without being rebuilt. Read
+    /// once: the environment is not something to look up for every update.
+    private static let publishTimingOverrides: (
+        quietGap: UInt64?, longestQuietGap: UInt64?,
+        maximumWait: UInt64?, runInterval: UInt64?
+    ) = {
+        func nanoseconds(_ key: String) -> UInt64? {
+            VNCDiagnostics.value(for: key)
+                .flatMap { UInt64($0) }
+                .map { $0 &* 1_000 }
+        }
+        return (
+            nanoseconds("ROOTSHELL_VNC_PUBLISH_GAP_US"),
+            nanoseconds("ROOTSHELL_VNC_PUBLISH_LONGEST_GAP_US"),
+            nanoseconds("ROOTSHELL_VNC_PUBLISH_MAX_WAIT_US"),
+            nanoseconds("ROOTSHELL_VNC_PUBLISH_RUN_INTERVAL_US"))
+    }()
+
+    /// The part of the framebuffer a display surface holds: the selected
+    /// display in whole pixels, or nil for all of it.
+    private var presentedFramebufferSurfaceRegion: FramebufferDamage.Rect? {
+        guard let region = presentedFramebufferRegion else { return nil }
+        let bounds = CGRect(
+            x: 0, y: 0, width: framebufferWidth, height: framebufferHeight)
+        let crop = region.integral.intersection(bounds)
+        guard !crop.isEmpty, crop != bounds else { return nil }
+        return FramebufferDamage.Rect(
+            x: Int(crop.minX), y: Int(crop.minY),
+            width: Int(crop.width), height: Int(crop.height))
+    }
+
+    /// A display surface holds the selected display and nothing else, so a
+    /// layout that selects other pixels needs a new surface, which a still
+    /// screen would otherwise never get.
+    private func showFramebufferAgainIfRegionChanged(
+        from shownRegion: FramebufferDamage.Rect?
+    ) {
+        guard configuration.framebufferPresentation == .layer,
+              presentedFramebufferSurfaceRegion != shownRegion else { return }
+        requestFramebufferPublish()
+    }
+
+    /// What the publish scheduler calls, on the render queue, when a picture
+    /// of the framebuffer is due. The picture is taken there, where the
+    /// framebuffer is written. What is returned hands it to the main actor,
+    /// which the scheduler does at once or when the picture may be shown.
+    private func makeFramebufferPublish(
+        renderer: FramebufferRenderer,
+        generation: UInt64
+    ) -> @Sendable () -> (() -> Void)? {
+        let usesLayer = configuration.framebufferPresentation == .layer
+        let region = usesLayer ? presentedFramebufferSurfaceRegion : nil
+        return { [weak self] in
+            let frame: StandardFramebufferFrame
+            if usesLayer,
+               let surface = renderer.makeSurfaceFrame(region: region) {
+                frame = .surface(surface, region: region)
+            } else if let image = renderer.snapshot() {
+                frame = .image(image)
+            } else {
+                return nil
             }
-            let queue = self.framebufferRenderQueue
-            let image = await withCheckedContinuation { continuation in
-                queue.async {
-                    continuation.resume(returning: renderer.snapshot())
+            return {
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        self?.deliverFramebufferFrame(
+                            frame,
+                            renderer: renderer,
+                            generation: generation)
+                    }
                 }
             }
-            guard !Task.isCancelled,
-                  self.framebufferPresentationGeneration
-                    == presentationGeneration,
-                  self.renderer === renderer else { return }
-            guard !self.initialFramePresentationTracker.suppressesPresentation
-            else {
-                self.trailingSnapshotTask = nil
+        }
+    }
+
+    /// Show a picture the render queue made, unless what it was made for has
+    /// gone in the meantime.
+    private func deliverFramebufferFrame(
+        _ frame: StandardFramebufferFrame,
+        renderer: FramebufferRenderer,
+        generation: UInt64
+    ) {
+        guard framebufferPresentationGeneration == generation,
+              self.renderer === renderer,
+              standardFramebufferHasPresentablePixels,
+              !initialFramePresentationTracker.suppressesPresentation
+        else { return }
+        // The device may have locked since the picture was asked for.
+        // Lifting the suspension asks for a new one.
+        guard !suspendsDisplayPresentation,
+              !VNCPresentationPolicy.isPresentationProhibited() else { return }
+
+        switch frame {
+        case .surface(let surface, let region):
+            guard region == presentedFramebufferSurfaceRegion else {
+                // Another display was chosen while this one was copied.
+                requestFramebufferPublish()
                 return
             }
-            // Delivery-time presentation check: the device may have locked
-            // while this task slept. The suspension-clear reconcile schedules
-            // a fresh trailing snapshot.
-            guard !self.suspendsDisplayPresentation,
-                  !VNCPresentationPolicy.isPresentationProhibited() else {
-                self.trailingSnapshotTask = nil
-                return
+            if currentImage != nil {
+                currentImage = nil
             }
-            if let image {
-                self.currentImage = image
-                self.lastImagePublishNanos = DispatchTime.now().uptimeNanoseconds
-                self.considerAppleLoginVisionFrame(
-                    .image(image),
-                    source: "Standard trailing snapshot")
+            framebufferPresenter.present(surface)
+            leftOverFramebufferPictureSize = nil
+            considerAppleLoginVisionFrame(
+                .pixelBuffer(surface),
+                source: "Standard framebuffer surface")
+        case .image(let image):
+            if configuration.framebufferPresentation == .layer {
+                var presented = image
+                if let region = presentedFramebufferSurfaceRegion,
+                   let cropped = image.cropping(to: CGRect(
+                    x: region.x, y: region.y,
+                    width: region.width, height: region.height)) {
+                    presented = cropped
+                }
+                framebufferPresenter.present(presented)
+            } else {
+                if framebufferPresenter.hasContents {
+                    framebufferPresenter.clear()
+                }
+                currentImage = image
             }
-            self.trailingSnapshotTask = nil
+            leftOverFramebufferPictureSize = nil
+            considerAppleLoginVisionFrame(
+                .image(image),
+                source: "Standard framebuffer snapshot")
+        }
+    }
+
+    /// Show the framebuffer as it is now, whether or not it has just
+    /// changed: what a screen that was not allowed to change needs once it
+    /// may again. Does nothing until this connection has a whole picture.
+    private func requestFramebufferPublish() {
+        guard !initialFramePresentationTracker.suppressesPresentation,
+              standardFramebufferHasPresentablePixels,
+              let renderer else { return }
+        let publish = makeFramebufferPublish(
+            renderer: renderer,
+            generation: framebufferPresentationGeneration)
+        let scheduler = framebufferPublishScheduler
+        framebufferRenderQueue.async {
+            scheduler.publishNow(publish)
         }
     }
 
@@ -4309,11 +4915,13 @@ public final class VNCSession {
     /// the replacement generation establishes complete initial coverage.
     private func invalidateStandardFramebufferPresentation() {
         framebufferPresentationGeneration &+= 1
-        trailingSnapshotTask?.cancel()
-        trailingSnapshotTask = nil
+        let scheduler = framebufferPublishScheduler
+        framebufferRenderQueue.async {
+            scheduler.reset()
+        }
+        framebufferUpdateDelivery = .requested
         initialFramePresentationTracker.reset()
         standardFramebufferHasPresentablePixels = false
-        lastImagePublishNanos = 0
         deferredFramebufferRects.removeAll(keepingCapacity: true)
         deferredFramebufferBytes = 0
     }
@@ -4328,7 +4936,7 @@ public final class VNCSession {
             return .physicalKey(downFlag: downFlag, key: keysym, keyCode: keyCode)
         case .pointer(let buttonMask, let x, let y):
             return .pointer(buttonMask: buttonMask, x: x, y: y)
-        case .pause, .scroll, .gesture, .clipboard, .fileTransfer, .clipboardRequest,
+        case .pause, .scroll, .gesture, .trackpadGesture, .clipboard, .fileTransfer, .clipboardRequest,
              .sharedClipboard, .curtain, .keyboardInputSource:
             return nil
         }
@@ -4503,6 +5111,9 @@ public final class VNCSession {
                 } catch {
                         logger.error("Could not initialize remote audio: \(error.localizedDescription)")
                 }
+                if suspendsRemoteAudio {
+                    remoteAudioPlayer?.setSuspended(true)
+                }
             }
         } else {
             remoteAudioPlayer?.stop()
@@ -4563,11 +5174,11 @@ public final class VNCSession {
         let frameDumper = DiagnosticFrameDumper.fromEnvironment()
         let decodedBands = DecodedBandTracker()
         let sourceFrames = videoSourceFrames
-        let callback: VideoStreamManager.FrameCallback = { pixelBuffer, ssrc in
+        let callback: VideoStreamManager.TimedFrameCallback = { pixelBuffer, ssrc, timing in
             frameDumper?.maybeDump(pixelBuffer, ssrc: ssrc)
             decodedBands.record(ssrc)
             sourceFrames.record(ssrc, display: 0)
-            coalescer.submit(ssrc: ssrc, pixelBuffer: pixelBuffer)
+            coalescer.submit(ssrc: ssrc, pixelBuffer: pixelBuffer, timing: timing)
         }
 
         appliedMediaGeometryGeneration = 1
@@ -4589,7 +5200,7 @@ public final class VNCSession {
             usesDecodingOrderNumbers:
                 initialTileCount > 1,
             numberOfTiles: initialTileCount,
-            frameCallback: callback
+            timedFrameCallback: callback
         )
 
         let secondaryManager: VideoStreamManager?
@@ -4620,12 +5231,12 @@ public final class VNCSession {
                 width: secondSize.width,
                 height: secondSize.height,
                 usesDecodingOrderNumbers: initialTileCount > 1,
-                numberOfTiles: initialTileCount
-            ) { pixelBuffer, ssrc in
-                secondDecodedBands.record(ssrc)
-                sourceFrames.record(ssrc, display: 1)
-                secondCoalescer.submit(ssrc: ssrc, pixelBuffer: pixelBuffer)
-            }
+                numberOfTiles: initialTileCount,
+                timedFrameCallback: { pixelBuffer, ssrc, timing in
+                    secondDecodedBands.record(ssrc)
+                    sourceFrames.record(ssrc, display: 1)
+                    secondCoalescer.submit(ssrc: ssrc, pixelBuffer: pixelBuffer, timing: timing)
+                })
             secondaryManager = secondManager
             secondaryCoalescer = secondCoalescer
             secondaryDecodedBands = secondDecodedBands
@@ -5619,6 +6230,12 @@ final class RenderCommitStats: @unchecked Sendable {
         lock.lock(); framesIn += 1; lock.unlock()
     }
 
+    private var playoutDelayNanos: UInt64 = 0
+
+    func notePlayoutDelay(_ nanos: UInt64) {
+        lock.lock(); playoutDelayNanos = nanos; lock.unlock()
+    }
+
     func noteVideoPacket(bytes: Int) {
         lock.lock(); videoPackets += 1; videoBytes += bytes; lock.unlock()
     }
@@ -5655,6 +6272,7 @@ final class RenderCommitStats: @unchecked Sendable {
         let packets = videoPackets
         let kilobytes = videoBytes / 1024
         let submitted = submittedAccessUnits
+        let playoutDelay = Double(playoutDelayNanos) / 1_000_000
         framesIn = 0
         immediateCommits = 0
         fallbackCommits = 0
@@ -5674,11 +6292,11 @@ final class RenderCommitStats: @unchecked Sendable {
         VNCLogger(category: "RenderStats").debug(String(
             format: "RSTAT t=%03d pkts=%d kB=%d sub=%d in=%d commits=%d (imm=%d fb=%d) bands=%d "
                 + "hop p50=%.1fms p95=%.1fms max=%.1fms "
-                + "setBands p50=%.2fms max=%.2fms",
+                + "setBands p50=%.2fms max=%.2fms playout=%.1fms",
             t, packets, kilobytes, submitted,
             frames, immediate + fallback, immediate, fallback, bands,
             ms(hops, 0.5), ms(hops, 0.95), ms(hops, 1.0),
-            ms(durations, 0.5), ms(durations, 1.0)))
+            ms(durations, 0.5), ms(durations, 1.0), playoutDelay))
     }
 }
 
@@ -5686,9 +6304,33 @@ final class RenderCommitStats: @unchecked Sendable {
 /// Complete moving-band sets use one immediate FIFO main-queue hop. A short
 /// deadline prevents a genuinely static/change-gated band from adding stalls.
 final class BandFrameCoalescer: @unchecked Sendable {
+    /// A decoded band and when the picture it belongs to is to be shown, on
+    /// the host clock; nil for as soon as it can be.
+    struct TimedBand {
+        let pixelBuffer: CVPixelBuffer
+        let presentAt: UInt64?
+    }
+
+    /// Whether pictures are shown at the pace the Mac took them rather than
+    /// the moment each is ready: `ROOTSHELL_VNC_PACING=1`. Off otherwise.
+    ///
+    /// Measured on the display, a Mac to itself at 50 Hz, it was not yet
+    /// better than showing each picture at once in every case, and in one
+    /// run much worse: a picture given a time that falls on the edge of a
+    /// refresh is shown on one side of it or the other from one picture to
+    /// the next. It waits for the times to be placed against the display's
+    /// own refreshes.
+    static let pacesPictures: Bool =
+        ProcessInfo.processInfo.environment["ROOTSHELL_VNC_PACING"] == "1"
+    /// `ROOTSHELL_VNC_PACING_TRACE=1` writes each picture's timestamp, when
+    /// it was ready and when it is to be shown, for working out the pacing.
+    static let tracesPacing: Bool =
+        ProcessInfo.processInfo.environment["ROOTSHELL_VNC_PACING_TRACE"] == "1"
+
     private let lock = NSLock()
-    private var accumulator = AtomicBandFrameAccumulator<CVPixelBuffer>(
+    private var accumulator = AtomicBandFrameAccumulator<TimedBand>(
         expectedSourceCount: Int(AppleMediaVideoMode.negotiatedTilesPerFrame))
+    private var playoutClock = VideoPlayoutClock()
     private var immediateHopScheduled = false
     private var fallbackHopScheduled = false
     private var streamGeneration: UInt64 = 0
@@ -5717,8 +6359,9 @@ final class BandFrameCoalescer: @unchecked Sendable {
     ) {
         lock.lock()
         streamGeneration = generation
-        accumulator = AtomicBandFrameAccumulator<CVPixelBuffer>(
+        accumulator = AtomicBandFrameAccumulator<TimedBand>(
             expectedSourceCount: expectedSourceCount)
+        playoutClock.reset()
         immediateHopScheduled = false
         fallbackHopScheduled = false
         lock.unlock()
@@ -5731,10 +6374,25 @@ final class BandFrameCoalescer: @unchecked Sendable {
         }
     }
 
-    func submit(ssrc: UInt32, pixelBuffer: CVPixelBuffer) {
+    func submit(ssrc: UInt32, pixelBuffer: CVPixelBuffer, timing: VideoFrameTiming = VideoFrameTiming()) {
         RenderCommitStats.shared?.noteFrameIn()
+        let readyNanos = DispatchTime.now().uptimeNanoseconds
         lock.lock()
-        accumulator.submit(source: ssrc, value: pixelBuffer)
+        var presentAt: UInt64?
+        if Self.pacesPictures, let timestamp = timing.rtpTimestamp {
+            let time = playoutClock.presentationTime(rtpTimestamp: timestamp, readyNanos: readyNanos)
+            if time > readyNanos {
+                presentAt = time
+            }
+            RenderCommitStats.shared?.notePlayoutDelay(playoutClock.currentDelayNanos)
+            if Self.tracesPacing {
+                FileHandle.standardError.write(Data(
+                    "PACING ssrc=\(ssrc) rtp=\(timestamp) ready=\(readyNanos) at=\(time)\n".utf8))
+            }
+        }
+        accumulator.submit(
+            source: ssrc,
+            value: TimedBand(pixelBuffer: pixelBuffer, presentAt: presentAt))
         let shouldScheduleImmediate = accumulator.hasSynchronizedFrame
             && !immediateHopScheduled
         let shouldScheduleFallback = accumulator.hasCompletePendingSnapshot
@@ -5750,6 +6408,17 @@ final class BandFrameCoalescer: @unchecked Sendable {
         if shouldScheduleFallback {
             scheduleFallbackRendererHop(generation: generation)
         }
+    }
+
+    /// The bands of one picture are shown together, when the last of them
+    /// is due.
+    private static func presentationTime(of frames: [UInt32: TimedBand]) -> UInt64? {
+        var latest: UInt64?
+        for band in frames.values {
+            guard let time = band.presentAt else { continue }
+            latest = max(latest ?? 0, time)
+        }
+        return latest
     }
 
     private func scheduleImmediateRendererHop(generation: UInt64) {
@@ -5774,8 +6443,9 @@ final class BandFrameCoalescer: @unchecked Sendable {
             lock.unlock()
             if let frames, !frames.isEmpty {
                 let started = DispatchTime.now().uptimeNanoseconds
+                let presentAt = Self.presentationTime(of: frames)
                 MainActor.assumeIsolated {
-                    renderer.setBands(frames)
+                    renderer.setBands(frames.mapValues(\.pixelBuffer), presentAt: presentAt)
                 }
                 RenderCommitStats.shared?.noteCommit(
                     immediate: true,
@@ -5808,8 +6478,9 @@ final class BandFrameCoalescer: @unchecked Sendable {
             lock.unlock()
             guard let frames, !frames.isEmpty else { return }
             let started = DispatchTime.now().uptimeNanoseconds
+            let presentAt = Self.presentationTime(of: frames)
             MainActor.assumeIsolated {
-                renderer.setBands(frames)
+                renderer.setBands(frames.mapValues(\.pixelBuffer), presentAt: presentAt)
             }
             RenderCommitStats.shared?.noteCommit(
                 immediate: false,

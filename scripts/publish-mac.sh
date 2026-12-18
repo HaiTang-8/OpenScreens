@@ -39,6 +39,14 @@ if [ -z "$NOTES" ]; then
         printing { print }
     ' CHANGELOG.md | sed -e '/./,$!d' > "$NOTES"
     [ -s "$NOTES" ] || { echo "CHANGELOG.md says nothing about $VERSION." >&2; exit 1; }
+    # Under the notes on the release's page, where the app is downloaded:
+    # what the project asks of whoever finds it useful.
+    cat >> "$NOTES" <<'FOOT'
+
+---
+
+OpenScreens is free. If it is useful to you, a ★ on [the project's page](https://github.com/burakgon/OpenScreens) is how other people find it, and [GitHub](https://github.com/burakgon), [X](https://x.com/bgnceo) and [LinkedIn](https://www.linkedin.com/in/burak-g%C3%B6nc%C3%BC-66a01086) are where what comes next is said first.
+FOOT
 fi
 
 gh release create "v$VERSION" --target "$(git rev-parse HEAD)" \

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=OpenScreens
+GenericName=Remote Desktop
+Comment=Control a Windows PC over Remote Desktop
+Exec=openscreens
+Icon=com.burakgon.openscreens
+Terminal=false
+Categories=Network;RemoteAccess;GTK;
+Keywords=RDP;Remote Desktop;Windows;Screen Sharing;
+StartupNotify=true

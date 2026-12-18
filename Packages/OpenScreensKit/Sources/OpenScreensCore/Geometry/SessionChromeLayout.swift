@@ -131,4 +131,21 @@ public enum HingePosture {
         let range: ClosedRange<CGFloat> = wasLaptopLike ? 50...145 : 60...135
         return range.contains(degrees)
     }
+
+    /// Whether a device held half open is being used as a laptop, with the
+    /// fold running across the screen, and not as a book, with the fold
+    /// running down it.
+    ///
+    /// The hinge says how far it is open but not which way it runs, so the
+    /// shape of the screen says it. An iPhone Duo's fold runs down the middle
+    /// of its inner screen when the screen is wider than it is tall, as it
+    /// is on its side, and across it held upright.
+    ///
+    /// - Parameters:
+    ///   - isHalfOpen: Whether the hinge is open the way a laptop's is, from
+    ///     ``isLaptopLike(isPartiallyOpen:angle:wasLaptopLike:)``.
+    ///   - size: The screen, or the part of it the session has.
+    public static func isLaptop(isHalfOpen: Bool, size: CGSize) -> Bool {
+        isHalfOpen && size.height > size.width
+    }
 }

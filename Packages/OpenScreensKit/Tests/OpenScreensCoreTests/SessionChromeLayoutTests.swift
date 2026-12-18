@@ -193,6 +193,20 @@ struct HingePostureTests {
         #expect(HingePosture.isLaptopLike(isPartiallyOpen: true, angle: .nan))
         #expect(HingePosture.isLaptopLike(isPartiallyOpen: true, angle: -1))
     }
+
+    /// An iPhone Duo's inner screen is 669 by 951 points held upright, and
+    /// its fold then runs across it: half open, that is a laptop. On its
+    /// side, 951 by 669, the fold runs down the middle, and half open it is
+    /// a book. These used to be the other way round.
+    @Test func aDuoUprightIsALaptopAndOnItsSideABook() {
+        let upright = CGSize(width: 669, height: 951)
+        let onItsSide = CGSize(width: 951, height: 669)
+        #expect(HingePosture.isLaptop(isHalfOpen: true, size: upright))
+        #expect(!HingePosture.isLaptop(isHalfOpen: true, size: onItsSide))
+        // Open flat, or shut on its cover screen, it is neither.
+        #expect(!HingePosture.isLaptop(isHalfOpen: false, size: upright))
+        #expect(!HingePosture.isLaptop(isHalfOpen: false, size: CGSize(width: 466, height: 678)))
+    }
 }
 
 @Suite("Flip-flop guard")

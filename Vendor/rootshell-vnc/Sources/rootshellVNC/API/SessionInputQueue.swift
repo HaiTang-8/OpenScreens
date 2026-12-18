@@ -18,6 +18,7 @@ enum SessionInputEvent: Sendable, Equatable {
     case pointer(buttonMask: UInt8, x: UInt16, y: UInt16)
     case scroll(AppleScrollEvent)
     case gesture(AppleGestureEvent)
+    case trackpadGesture(AppleTrackpadGesture)
     case clipboard(ClipboardContent)
     /// A prebuilt file-transfer message kept in order with pointer input.
     case fileTransfer(Data)

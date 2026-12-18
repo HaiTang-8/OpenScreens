@@ -1,8 +1,40 @@
 import XCTest
 import Foundation
 import CryptoKit
+import Network
+import NIOCore
 @testable import RFBTransport
 import RFBProtocol
+
+final class TCPConnectionDialErrorTests: XCTestCase {
+    /// A computer that does not answer in time is a timeout, however the
+    /// error that said so was made.
+    func testADialThatTimedOutIsATimeout() {
+        XCTAssertEqual(
+            TCPConnection.dialError(ChannelError.connectTimeout(.seconds(10)), refused: false),
+            .timeout)
+        XCTAssertEqual(
+            TCPConnection.dialError(NWError.posix(.ETIMEDOUT), refused: false),
+            .timeout)
+        XCTAssertEqual(
+            TCPConnection.dialError(POSIXError(.ETIMEDOUT), refused: false),
+            .timeout)
+    }
+
+    func testARefusedDialIsARefusalWhateverTheErrorSays() {
+        XCTAssertEqual(
+            TCPConnection.dialError(ChannelError.connectTimeout(.seconds(10)), refused: true),
+            TCPConnection.refusedError)
+    }
+
+    func testAnyOtherFailureIsPassedOnAsItWas() {
+        let error = TCPConnection.dialError(NWError.posix(.EHOSTUNREACH), refused: false)
+        guard case .ioError(let detail) = error else {
+            return XCTFail("Expected an I/O error, got \(error)")
+        }
+        XCTAssertTrue(detail.hasPrefix("Connection failed: "))
+    }
+}
 
 final class TCPConnectionTLSNameTests: XCTestCase {
     func testIPAddressEndpointsDoNotBecomeTLSServerNames() {

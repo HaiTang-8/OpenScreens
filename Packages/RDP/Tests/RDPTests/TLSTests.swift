@@ -1,0 +1,78 @@
+import Foundation
+import NIOCore
+import NIOPosix
+import NIOSSL
+import RDPTools
+import Testing
+@testable import RDP
+
+/// TLS run over a byte stream, against a TLS server on loopback.
+@Suite("TLS over a stream")
+struct TLSStreamTests {
+
+    /// Answers whatever it is sent, inside TLS.
+    private final class Echo: ChannelInboundHandler, Sendable {
+        typealias InboundIn = ByteBuffer
+        typealias OutboundOut = ByteBuffer
+        func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+            context.writeAndFlush(data, promise: nil)
+        }
+    }
+
+    private func startServer() async throws -> any Channel {
+        let certificate = try NIOSSLCertificate(bytes: Array(TestCertificate.certificatePEM.utf8), format: .pem)
+        let key = try NIOSSLPrivateKey(bytes: Array(TestCertificate.privateKeyPEM.utf8), format: .pem)
+        let context = try NIOSSLContext(configuration: .makeServerConfiguration(
+            certificateChain: [.certificate(certificate)], privateKey: .privateKey(key)))
+        return try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+            .childChannelInitializer { channel in
+                channel.eventLoop.makeCompletedFuture {
+                    try channel.pipeline.syncOperations.addHandler(NIOSSLServerHandler(context: context))
+                    try channel.pipeline.syncOperations.addHandler(Echo())
+                }
+            }
+            .bind(host: "127.0.0.1", port: 0)
+            .get()
+    }
+
+    @Test func aHandshakeGivesTheCertificateAndCarriesData() async throws {
+        let server = try await startServer()
+        defer { server.close(promise: nil) }
+        let port = try #require(server.localAddress?.port)
+        let socket = try await SocketByteStream.connect(host: "127.0.0.1", port: port)
+        let tls = try TLSStream(over: socket, serverName: "openscreens-test")
+        try await tls.handshake()
+
+        let chain = await tls.peerCertificates
+        #expect(chain.count == 1)
+        // An RSA key: the DER of RSAPublicKey, a sequence.
+        let key = try Certificate.subjectPublicKey(fromDER: chain[0])
+        #expect(key.first == 0x30)
+        #expect(try Certificate.channelBindingsHash(forDER: chain[0]).count == 16)
+
+        let message = Data("Hello over TLS, ş ğ ü".utf8)
+        try await tls.send(message)
+        var echoed = Data()
+        while echoed.count < message.count {
+            echoed.append(try await tls.read(upTo: 1024))
+        }
+        #expect(echoed == message)
+
+        // Closing does not wait on the server's own close.
+        let started = ContinuousClock.now
+        await tls.close()
+        #expect(ContinuousClock.now - started < .seconds(2))
+    }
+
+    @Test func rsaKeyTransportIsTLS12() async throws {
+        let server = try await startServer()
+        defer { server.close(promise: nil) }
+        let port = try #require(server.localAddress?.port)
+        let socket = try await SocketByteStream.connect(host: "127.0.0.1", port: port)
+        let tls = try TLSStream(over: socket, serverName: nil, keyExchange: .rsaKeyTransport)
+        try await tls.handshake()
+        try await tls.send(Data([1, 2, 3]))
+        #expect(try await tls.read(upTo: 3) == Data([1, 2, 3]))
+        await tls.close()
+    }
+}

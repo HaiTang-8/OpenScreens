@@ -63,7 +63,9 @@ struct TailscaleSettingsPane: View {
                 }
 
                 Section {
-                    TextField("Client ID", text: $clientID, prompt: Text(savedPrompt(Names.oauthClientID, otherwise: "Optional")))
+                    TextField(
+                        "Client ID", text: $clientID,
+                        prompt: Text(savedPrompt(Names.oauthClientID, otherwise: String(localized: "Optional"))))
                         .autocorrectionDisabled()
                         #if os(iOS)
                         .textInputAutocapitalization(.never)
@@ -106,7 +108,7 @@ struct TailscaleSettingsPane: View {
         }
     }
 
-    private var overview: String {
+    private var overview: LocalizedStringKey {
         #if os(macOS)
         "Lists the computers in your tailnet in the library. With the Tailscale app running on this Mac, that works without any setup; an access token works everywhere."
         #else
@@ -118,22 +120,22 @@ struct TailscaleSettingsPane: View {
         switch model.tailscale.state {
         case .notConfigured:
             #if os(macOS)
-            return "Not set up — no Tailscale app, no credentials"
+            return String(localized: "Not set up — no Tailscale app, no credentials")
             #else
-            return "Not set up"
+            return String(localized: "Not set up")
             #endif
         case .loading:
-            return "Loading…"
+            return String(localized: "Loading…")
         case .ready:
             let count = model.tailscale.devices.count
-            return count == 1 ? "1 device" : "\(count) devices"
+            return count == 1 ? String(localized: "1 device") : String(localized: "\(count) devices")
         case .failed(let message):
             return message
         }
     }
 
     private func savedPrompt(_ name: String, otherwise: String) -> String {
-        model.credentials.secret(named: name) != nil ? "Saved" : otherwise
+        model.credentials.secret(named: name) != nil ? String(localized: "Saved") : otherwise
     }
 
     private func refreshSavedState() {
@@ -390,6 +392,17 @@ struct SSHKeysSettingsPane: View {
         #endif
     }
 
+    /// What a server was trusted by, in the user's words. The type on record
+    /// is an SSH key's own, such as ssh-ed25519, or what ``ServerIdentity``
+    /// records a certificate and an RSA-AES key as, which stays as it is.
+    private static func title(ofKeyType type: String) -> String {
+        switch type {
+        case ServerIdentity.certificateType: String(localized: "X.509 certificate")
+        case ServerIdentity.serverKeyType: String(localized: "RSA key")
+        default: type
+        }
+    }
+
     private func hostRow(
         _ host: KnownHostsStore.Entry, defaultPort: Int, in store: KnownHostsStore
     ) -> some View {
@@ -397,7 +410,7 @@ struct SSHKeysSettingsPane: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(host.port == defaultPort ? host.host : "\(host.host):\(host.port)")
                 ForEach(host.keys, id: \.self) { key in
-                    Text("\(key.type) · \(key.fingerprint)")
+                    Text("\(Self.title(ofKeyType: key.type)) · \(key.fingerprint)")
                         .font(.system(.caption, design: .monospaced))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -414,13 +427,13 @@ struct SSHKeysSettingsPane: View {
     }
 
     private var namingTitle: String {
-        if case .rename = naming { return "Rename Key" }
-        return "New SSH Key"
+        if case .rename = naming { return String(localized: "Rename Key") }
+        return String(localized: "New SSH Key")
     }
 
     private var defaultKeyName: String {
         #if os(macOS)
-        Host.current().localizedName ?? "This Mac"
+        Host.current().localizedName ?? String(localized: "This Mac")
         #else
         UIDevice.current.name
         #endif
@@ -500,7 +513,7 @@ struct SSHKeysSettingsPane: View {
         // picked by mistake.
         guard let data = try? Data(contentsOf: url), data.count < 256 * 1024,
               let text = String(data: data, encoding: .utf8) else {
-            errorMessage = "That file is not an OpenSSH private key."
+            errorMessage = String(localized: "That file is not an OpenSSH private key.")
             return
         }
         add(PendingImport(name: url.deletingPathExtension().lastPathComponent, text: text), passphrase: nil)
@@ -531,7 +544,7 @@ struct SSHKeysSettingsPane: View {
             } catch SSHKeyError.passphraseRequired {
                 pendingImport = pending
             } catch SSHKeyError.wrongPassphrase {
-                errorMessage = "The passphrase is not correct."
+                errorMessage = String(localized: "The passphrase is not correct.")
             } catch {
                 errorMessage = error.localizedDescription
             }

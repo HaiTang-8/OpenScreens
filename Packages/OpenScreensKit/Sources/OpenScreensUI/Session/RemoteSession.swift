@@ -2,9 +2,15 @@ import CoreGraphics
 import Foundation
 import Observation
 import OpenScreensCore
+import QuartzCore
 import RFBProtocol
 import RFBTransport
 import rootshellVNC
+#if os(iOS)
+import UIKit
+#else
+import SystemConfiguration
+#endif
 
 /// One connection to a remote computer.
 ///
@@ -22,6 +28,9 @@ public final class RemoteSession: Identifiable {
         /// A server presented a key or a certificate the user has to vouch
         /// for: the SSH server of a tunnel, or the computer itself.
         case awaitingHostKey(HostKeyPrompt)
+        /// A Mac someone else is using offers to share their screen or to
+        /// log the user in to a separate session.
+        case awaitingSessionChoice(SessionChoicePrompt)
         case connected
         case reconnecting(attempt: Int)
         case failed(String)
@@ -37,7 +46,7 @@ public final class RemoteSession: Identifiable {
         }
 
         public var purpose: Purpose = .screenSharing
-        /// Why the user is being asked, when a previous attempt was rejected.
+        /// Why the user is being asked, when something went wrong.
         public var message: String?
         public var username: String
         public var asksForUsername: Bool
@@ -66,6 +75,12 @@ public final class RemoteSession: Identifiable {
         public var expectedFingerprint: String?
 
         public var keyHasChanged: Bool { expectedFingerprint != nil }
+    }
+
+    /// The choice a Mac puts when someone else is at its console.
+    public struct SessionChoicePrompt: Equatable {
+        /// Whoever is at the console, as the Mac names them.
+        public var consoleUserName: String?
     }
 
     public let id = UUID()
@@ -97,6 +112,11 @@ public final class RemoteSession: Identifiable {
 
     public private(set) var statistics: SessionStatistics?
     public private(set) var connectedAt: Date?
+    /// Asked whether a stretch of this length counts as a use of the app:
+    /// when the session is closed while it is connected, and when the app
+    /// is left or quit with it open. A session counts once.
+    @ObservationIgnored var countsAsUse: ((TimeInterval) -> Bool)?
+    @ObservationIgnored private var hasCountedAsUse = false
 
     /// Incremented to ask the canvas to take keyboard focus back, for example
     /// after a sheet that was typing into a local field has closed.
@@ -129,21 +149,36 @@ public final class RemoteSession: Identifiable {
 
     private var credentialPrompt: CredentialPrompt?
     private var hostKeyPrompt: HostKeyPrompt?
+    private var sessionChoicePrompt: SessionChoicePrompt?
     private var failureMessage: String?
     /// Set while a magic packet is on its way and the computer is given time
     /// to wake.
     public private(set) var isWaking = false
     private var hasEnded = false
     private var isStarting = false
+    /// Whether ``start()`` has gone ahead once. See ``startIfNeverStarted()``.
+    @ObservationIgnored private var wasStarted = false
 
     @ObservationIgnored private var connectTask: Task<Void, Never>?
     @ObservationIgnored private var connectAttempt = 0
     @ObservationIgnored private var observationTask: Task<Void, Never>?
     @ObservationIgnored private var statisticsTask: Task<Void, Never>?
     @ObservationIgnored private var pendingCredentials: (username: String?, password: String, remember: Bool)?
+    /// A quick connection's password belongs only to its live session.
+    @ObservationIgnored private var quickCredentials: (username: String?, password: String)?
     /// What the user typed when asked to sign in to the SSH server.
     @ObservationIgnored private var enteredTunnelCredentials: (username: String, password: String, remember: Bool)?
     @ObservationIgnored private var hostKeyAnswer: CheckedContinuation<Bool, Never>?
+    @ObservationIgnored private var sessionChoiceAnswer: CheckedContinuation<VNCAppleSessionChoice?, Never>?
+    /// What the user chose when they connected. The engine's own
+    /// reconnections are put the same question and get the same answer.
+    @ObservationIgnored private var chosenSession: VNCAppleSessionChoice?
+    /// Who the Mac is asking to share the console the user chose, while it
+    /// waits for their answer: their name, or nothing when the Mac gave none.
+    private var consoleUserBeingAsked: String?
+    /// Whether the connection signed in with an account, whose password is
+    /// what a Mac's login window takes. A VNC password is not.
+    private var signedInWithAccount = false
     @ObservationIgnored private var lastViewSize: CGSize = .zero
     /// Whether two displays are shown beside or above each other. Follows
     /// the shape of the view, and so what size was asked for each.
@@ -157,6 +192,20 @@ public final class RemoteSession: Identifiable {
     /// The size a VNC server's desktop had when this session first reached
     /// it, to put it back to when the user stops fitting it to the view.
     @ObservationIgnored private var desktopSizeAtConnect: CGSize?
+    /// Waits out a fold before asking the remote computer for another
+    /// desktop. See ``settleDisplaySizeRequest()``.
+    @ObservationIgnored private var displaySizeSettler = ResizeSettler<CGSize>()
+    @ObservationIgnored private var displaySizeRequest: Task<Void, Never>?
+    /// Whether the remote computer has been told what size to make yet, which
+    /// is what makes the first size reported asked for at once.
+    @ObservationIgnored private var hasAskedForDisplaySize = false
+    /// When the device was last found held a different way: a fold, which
+    /// passes the window through a run of sizes. See ``isFolding``.
+    @ObservationIgnored private var lastFold: TimeInterval?
+    /// How many times the remote computer has been asked for a desktop to
+    /// fit the view, and for which size last.
+    @ObservationIgnored private(set) var displaySizeRequestCount = 0
+    @ObservationIgnored private(set) var lastRequestedViewSize: CGSize?
 
     private struct DesktopRequest: Equatable {
         var room: CGSize
@@ -165,11 +214,14 @@ public final class RemoteSession: Identifiable {
     /// Macs that answered a desktop sized for a small screen with one of
     /// their own choosing. For as long as the app runs they are asked for
     /// the size every Mac gives.
-    @ObservationIgnored private static var refusesSmallDesktops: Set<Computer.ID> = []
+    @ObservationIgnored static var refusesSmallDesktops: Set<Computer.ID> = []
     @ObservationIgnored private var didRunConnectActions = false
-    @ObservationIgnored private var lastStatisticsSample: (pictures: [[UInt32: UInt64]], updates: UInt64, date: Date)?
+    @ObservationIgnored private var lastStatisticsSample: (pictures: [[UInt32: UInt64]], shown: UInt64, date: Date)?
     @ObservationIgnored private lazy var pointerHandler = TouchInputHandler(
         sendPointerEvent: { [weak self] mask, x, y in
+            if mask != 0 {
+                self?.declineLoginWindowPassword()
+            }
             self?.engine.sendPointerEvent(buttonMask: mask, x: x, y: y)
         },
         sendScrollEvent: { [weak self] event in
@@ -183,6 +235,7 @@ public final class RemoteSession: Identifiable {
         computer: Computer,
         isSaved: Bool,
         persistsSettings: Bool = true,
+        initialPassword: String? = nil,
         library: LibraryStore,
         credentials: CredentialStore,
         settings: AppSettings,
@@ -201,12 +254,19 @@ public final class RemoteSession: Identifiable {
         self.knownHosts = knownHosts
         self.trustedServers = trustedServers
         self.previews = previews
+        if let initialPassword, !initialPassword.isEmpty, !isSaved {
+            let username = computer.username?.trimmingCharacters(in: .whitespaces) ?? ""
+            self.quickCredentials = (username.isEmpty ? nil : username, initialPassword)
+        }
         self.requestedQuality = computer.settings.quality
         let engine = VNCSession(configuration: Self.configuration(for: computer))
         self.engine = engine
         self.clipboard = VNCClipboardSynchronizer(session: engine)
         self.viewport.scaling = computer.settings.scaling
         observeEngine()
+        #if os(iOS)
+        observeApplicationLifecycle()
+        #endif
     }
 
     isolated deinit {
@@ -214,14 +274,23 @@ public final class RemoteSession: Identifiable {
         observationTask?.cancel()
         statisticsTask?.cancel()
         desktopSizeCheck?.cancel()
+        #if os(iOS)
+        lifecycleTasks.forEach { $0.cancel() }
+        #endif
     }
 
     // MARK: - State
 
-    public var settings: ConnectionSettings { computer.settings }
+    /// The settings in force, which are the computer's own with whatever the
+    /// way the device is being held has to say laid over them.
+    public var settings: ConnectionSettings {
+        guard let devicePosture else { return computer.settings }
+        return computer.settings.overlaid(for: devicePosture)
+    }
 
     public var phase: Phase {
         if let hostKeyPrompt { return .awaitingHostKey(hostKeyPrompt) }
+        if let sessionChoicePrompt { return .awaitingSessionChoice(sessionChoicePrompt) }
         if let credentialPrompt { return .awaitingCredentials(credentialPrompt) }
         if hasEnded { return .ended }
         switch engine.connectionState {
@@ -238,23 +307,44 @@ public final class RemoteSession: Identifiable {
             if let failureMessage { return .failed(failureMessage) }
             if isStarting { return .connecting }
             if engine.endedByRemoteUser {
-                // Shown as a failure so the way back in is a deliberate one.
-                return .failed("The session was ended from the other computer.")
+                // Shown as a failure so the way back in is a deliberate one,
+                // with the reason when the computer gave one.
+                if engine.remoteEndReason == VNCProtocolError.ownSessionEndedReason {
+                    return .failed(String(localized: "You logged out of \(computer.displayName), or your session there ended."))
+                }
+                return .failed(engine.remoteEndReason
+                    ?? String(localized: "The session was ended from the other computer."))
             }
             return .ended
         case .failed(let message):
             // The engine still shows how the last attempt ended while the
             // next one is getting under way.
             if isStarting { return .connecting }
+            if failureMessage == nil,
+               engine.lastError == .authenticationFailed(VNCProtocolError.consoleShareDeclinedReason) {
+                // A reconnection asks whoever is at the console again.
+                return .failed(consoleShareDeclinedMessage)
+            }
             return .failed(failureMessage ?? message)
         }
     }
 
     public var isConnected: Bool { engine.connectionState.isConnected }
 
+    /// Whether the session failed because the other end ended it: someone
+    /// at the computer, or the user logging out of a separate session.
+    public var wasEndedRemotely: Bool {
+        failureMessage == nil && engine.endedByRemoteUser
+    }
+
     /// What the connection is doing right now, for the connecting overlay.
     public var progressDescription: String? {
-        engine.connectionPhaseDescription
+        if let name = consoleUserBeingAsked {
+            return name.isEmpty
+                ? String(localized: "Waiting for the person using it to share their screen…")
+                : String(localized: "Waiting for \(name) to share their screen…")
+        }
+        return engine.connectionPhaseDescription
     }
 
     /// The mode the connection is actually running in.
@@ -269,11 +359,21 @@ public final class RemoteSession: Identifiable {
         }
     }
 
+    /// What the connection is called where its mode is shown: the quality
+    /// mode it runs in, or Remote Desktop, which has no modes.
+    public var modeTitle: String {
+        computer.remoteProtocol == .rdp ? String(localized: "Remote Desktop") : activeQuality.title
+    }
+
+    public var modeSymbolName: String {
+        computer.remoteProtocol == .rdp ? "pc" : activeQuality.symbolName
+    }
+
     /// Why the session is not running in the mode that was asked for.
     public var fallbackReason: String? {
         if computer.ssh.isEnabled, requestedQuality == .highPerformance {
             // Its picture travels over UDP, which a tunnel does not carry.
-            return "High Performance is not available through an SSH tunnel."
+            return String(localized: "High Performance is not available through an SSH tunnel.")
         }
         return engine.highPerformanceFallbackReason
     }
@@ -323,18 +423,179 @@ public final class RemoteSession: Identifiable {
     /// Whether gestures should be acknowledged with haptic taps.
     public var hapticsEnabled: Bool { appSettings.hapticFeedback }
 
+    // MARK: - How the device is held
+
+    /// How the device running this session is being held. The canvas sets it,
+    /// because the canvas is where the hinge is read.
+    ///
+    /// Nil until a hinge has said, and so for good on a Mac, an iPad, a phone
+    /// that does not fold and one whose hinge the system does not report.
+    /// The answers for the ways a folding phone is held are never used on
+    /// those: a computer's settings go to every device it is synced to, and
+    /// a phone that is not folded is not therefore open.
+    public private(set) var devicePosture: DevicePosture?
+
+    /// The canvas has found the device held a different way, or no longer
+    /// has a hinge to ask.
+    ///
+    /// This is not an edit to the computer's settings, and nothing here saves
+    /// it as one: the baseline stays what it was, and the posture's changes
+    /// are read through ``settings`` for as long as it lasts.
+    public func devicePostureChanged(to posture: DevicePosture?) {
+        guard posture != devicePosture else { return }
+        let askedFor = minimumDesktopSize
+        if devicePosture != nil, posture != nil {
+            // From one way of holding the phone to another: the window is
+            // about to pass through the sizes between the two.
+            lastFold = CACurrentMediaTime()
+        }
+        devicePosture = posture
+        // Only a posture that wants a desktop of another size has anything to
+        // ask the remote computer for again. Touch mode and the deck are
+        // answered here and now.
+        guard minimumDesktopSize != askedFor else { return }
+        guard isFolding else {
+            requestDisplaySize()
+            return
+        }
+        // The fold that brought this about is still passing the window
+        // through the sizes between the two, so the new desktop is asked for
+        // the way anything else that follows a fold is: once the view has
+        // come to rest. A wait already under way keeps its deadline, so a
+        // hinge going back and forth cannot put the request off for ever.
+        settleDisplaySizeRequest()
+    }
+
+    /// Whether a fold is under way: the device was found held a different
+    /// way no longer ago than a wait for the size to come to rest can last.
+    private var isFolding: Bool {
+        guard let lastFold else { return false }
+        return CACurrentMediaTime() - lastFold < displaySizeSettler.deadline
+    }
+
+    // MARK: - Out of sight
+
+    /// Whether the app is in the background, on iPhone and iPad.
+    private(set) var isAppInBackground = false
+    /// Whether the session's picture is in a Picture in Picture window, or
+    /// on its way there.
+    private(set) var isInPictureInPicture = false
+
+    /// Whether the session is paused while the app is out of sight: it is,
+    /// unless its picture is in a Picture in Picture window.
+    ///
+    /// The app declares the background mode for audio, which Picture in
+    /// Picture needs, and an app with that mode runs on in the background
+    /// for as long as it plays. A session paused here plays nothing, lets go
+    /// of the audio session and shows nothing, so the app is suspended as it
+    /// was before the mode was declared. The connection is left as it is:
+    /// coming back, the engine finds it again or connects again, as it
+    /// always has.
+    var isPausedOutOfSight: Bool {
+        isAppInBackground && !isInPictureInPicture
+    }
+
+    /// The app went into the background, or came back from it.
+    func appMovedToBackground(_ inBackground: Bool) {
+        guard isAppInBackground != inBackground else { return }
+        isAppInBackground = inBackground
+        followSight()
+    }
+
+    /// The session's Picture in Picture window came up, or went away.
+    func pictureInPictureChanged(isUp: Bool) {
+        guard isInPictureInPicture != isUp else { return }
+        isInPictureInPicture = isUp
+        followSight()
+    }
+
+    private func followSight() {
+        let paused = isPausedOutOfSight
+        engine.suspendsRemoteAudio = paused
+        if paused {
+            engine.suspendsDisplayPresentation = true
+        } else if engine.suspendsDisplayPresentation {
+            // With what came meanwhile, which a still screen sends no more of.
+            engine.reconcileDisplayPresentation()
+        }
+    }
+
+    /// The device has been unlocked. While it was locked the engine showed
+    /// nothing, as ``VNCPresentationPolicy`` had it, and what changed
+    /// meanwhile is shown now: a still screen sends nothing more to show.
+    func deviceWasUnlocked() {
+        guard !isPausedOutOfSight else { return }
+        engine.reconcileDisplayPresentation()
+    }
+
+    #if os(iOS)
+    @ObservationIgnored private var lifecycleTasks: [Task<Void, Never>] = []
+
+    /// Has the engine draw nothing while the device may be locked, which
+    /// with Picture in Picture the app can be running for. A frame drawn
+    /// then gets the process killed, as the engine's policy says.
+    private static let drawsNothingWhileLocked: Void = {
+        VNCPresentationPolicy.isPresentationProhibited = {
+            !UIApplication.shared.isProtectedDataAvailable
+        }
+    }()
+
+    /// Follows the app into the background and out of it, and the device
+    /// as it is locked and unlocked.
+    private func observeApplicationLifecycle() {
+        _ = Self.drawsNothingWhileLocked
+        appMovedToBackground(UIApplication.shared.applicationState == .background)
+        let center = NotificationCenter.default
+        lifecycleTasks = [
+            Task { [weak self] in
+                for await _ in center.notifications(named: UIApplication.protectedDataDidBecomeAvailableNotification) {
+                    guard !Task.isCancelled, let self else { return }
+                    deviceWasUnlocked()
+                }
+            },
+            Task { [weak self] in
+                for await _ in center.notifications(named: UIApplication.didEnterBackgroundNotification) {
+                    guard !Task.isCancelled, let self else { return }
+                    appMovedToBackground(true)
+                }
+            },
+            Task { [weak self] in
+                for await _ in center.notifications(named: UIApplication.willEnterForegroundNotification) {
+                    guard !Task.isCancelled, let self else { return }
+                    appMovedToBackground(false)
+                }
+            },
+        ]
+    }
+    #endif
+
     // MARK: - Connecting
 
     /// Starts connecting, asking for credentials first when none are saved.
     public func start() {
         guard !hasEnded, engine.connectionState.canConnect, connectTask == nil else { return }
+        wasStarted = true
         failureMessage = nil
-        let saved = credentials.password(for: computer.id)
-        let username = computer.username?.trimmingCharacters(in: .whitespaces) ?? ""
+        if let quickCredentials, !computer.signsInWithAccount || quickCredentials.username != nil {
+            connect(username: quickCredentials.username, password: quickCredentials.password, remember: false)
+            return
+        }
 
-        // A Mac always signs in with an account, so there is no point dialing
-        // without one. Other servers may accept a connection with no password.
-        if computer.kind.isApple, username.isEmpty || saved == nil {
+        let username = computer.username?.trimmingCharacters(in: .whitespaces) ?? ""
+        let saved: String?
+        do {
+            saved = isSaved ? try credentials.readPassword(for: computer.id) : nil
+        } catch {
+            credentialPrompt = CredentialPrompt(
+                message: String(localized: "The saved password could not be read from the keychain. \(error.localizedDescription)"),
+                username: username, asksForUsername: computer.signsInWithAccount)
+            return
+        }
+
+        // A Mac and Windows always sign in with an account, so there is no
+        // point dialing without one. Other servers may accept a connection
+        // with no password.
+        if computer.signsInWithAccount, username.isEmpty || saved == nil {
             credentialPrompt = CredentialPrompt(
                 message: nil, username: username, asksForUsername: true)
             return
@@ -349,15 +610,30 @@ public final class RemoteSession: Identifiable {
         credentialPrompt = nil
         switch prompt.purpose {
         case .screenSharing:
-            connect(username: trimmed.isEmpty ? nil : trimmed, password: password, remember: remember)
+            let effectiveUsername = prompt.asksForUsername ? trimmed : prompt.username
+            let user = effectiveUsername.isEmpty ? nil : effectiveUsername
+            if !isSaved { quickCredentials = (user, password) }
+            connect(username: user, password: password, remember: isSaved && remember)
         case .secureTunnel:
-            enteredTunnelCredentials = (trimmed.isEmpty ? prompt.username : trimmed, password, remember)
+            enteredTunnelCredentials = (trimmed.isEmpty ? prompt.username : trimmed, password, isSaved && remember)
             if let pending = pendingCredentials {
                 connect(username: pending.username, password: pending.password, remember: pending.remember)
             } else {
                 start()
             }
         }
+    }
+
+    /// Starts the session if nothing has started it yet, as the views that
+    /// show it do when they appear.
+    ///
+    /// They appear more than once: a display plugged in or taken out swaps
+    /// the phone's view of a session for another. Started again, a session
+    /// that had failed would try again by itself, and one waiting for a
+    /// password would ask again and lose why it asked.
+    public func startIfNeverStarted() {
+        guard !wasStarted else { return }
+        start()
     }
 
     public func cancelCredentials() {
@@ -368,6 +644,9 @@ public final class RemoteSession: Identifiable {
     private func connect(username: String?, password: String, remember: Bool) {
         connectTask?.cancel()
         failureMessage = nil
+        chosenSession = nil
+        consoleUserBeingAsked = nil
+        signedInWithAccount = !(username ?? "").isEmpty
         identityFailure = nil
         identityWasJustTrusted = false
         attemptEndedWhileAsking = nil
@@ -381,16 +660,16 @@ public final class RemoteSession: Identifiable {
             case .ready(let user, let credential):
                 configuration.transportProvider = tunnelProvider(
                     username: user, credential: credential, failure: tunnelFailure)
-            case .needsSignIn(let user):
+            case .needsSignIn(let user, let message):
                 credentialPrompt = CredentialPrompt(
-                    purpose: .secureTunnel, message: nil,
+                    purpose: .secureTunnel, message: message,
                     username: user, asksForUsername: computer.ssh.username.isEmpty)
                 return
             case .missingKey:
-                failureMessage = "The SSH key chosen for this computer is not on this device. Choose another key, or a password, in the computer's settings."
+                failureMessage = String(localized: "The SSH key chosen for this computer is not on this device. Choose another key, or a password, in the computer's settings.")
                 return
             case .unreadableKey(let reason):
-                failureMessage = "The SSH key chosen for this computer could not be read from the keychain. \(reason)"
+                failureMessage = String(localized: "The SSH key chosen for this computer could not be read from the keychain. \(reason)")
                 return
             }
         }
@@ -420,6 +699,7 @@ public final class RemoteSession: Identifiable {
                 if self.engine.connectionState == .disconnecting {
                     try await Task.sleep(for: .milliseconds(150))
                 }
+                self.route = TailscaleAddress.contains(request.host) ? .tailscale : .direct
                 try await self.engine.connect(credentials: request)
             } catch is CancellationError {
                 return
@@ -432,15 +712,20 @@ public final class RemoteSession: Identifiable {
                     // Asking for the password again would not help.
                     self.failureMessage = identityFailure
                 } else if reason == VNCProtocolError.serverIdentityMissingReason {
-                    self.failureMessage = "\(self.computer.host) protected its connections with a certificate or key before, and is not offering to now. Someone may be intercepting the connection, or its VNC server was set up again. If you know why, forget the computer under SSH Keys in Settings and connect again."
+                    self.failureMessage = String(localized: "\(self.computer.host) protected its connections with a certificate or key before, and is not offering to now. Someone may be intercepting the connection, or its VNC server was set up again. If you know why, forget the computer under SSH Keys in Settings and connect again.")
+                } else if reason == VNCProtocolError.sessionChoiceDeclinedReason {
+                    self.failureMessage = String(localized: "No session was chosen on \(self.computer.displayName).")
+                } else if reason == VNCProtocolError.consoleShareDeclinedReason {
+                    self.failureMessage = self.consoleShareDeclinedMessage
                 } else if reason.hasPrefix("TLS handshake failed") {
-                    self.failureMessage = "A protected connection to the computer could not be set up. \(reason)"
+                    self.failureMessage = String(localized: "A protected connection to the computer could not be set up. \(reason)")
                 } else {
+                    self.quickCredentials = nil
                     let needsUsername = reason == VNCProtocolError.usernameRequiredReason
                     self.credentialPrompt = CredentialPrompt(
                         message: needsUsername ? nil : Self.authenticationMessage(reason),
                         username: username ?? "",
-                        asksForUsername: self.computer.kind.isApple || username != nil || needsUsername)
+                        asksForUsername: self.computer.signsInWithAccount || username != nil || needsUsername)
                 }
             } catch {
                 if let tunnelError = tunnelFailure.take() {
@@ -452,17 +737,35 @@ public final class RemoteSession: Identifiable {
                     self.pendingCredentials = nil
                     // A certificate that was turned down ends the TLS
                     // handshake, which reports it in its own words.
-                    self.failureMessage = self.identityFailure ?? Self.describe(error)
+                    // The engine says that the computer did not answer in
+                    // the user's language. What it kept of the error says so
+                    // in any.
+                    self.failureMessage = self.identityFailure
+                        ?? Self.describe(error, timedOut: self.engine.lastError == .timeout)
                 }
             }
         }
     }
 
+    // MARK: - The network
+
+    /// How the session reaches the computer.
+    public enum Route: Equatable, Sendable {
+        /// At the address saved for it.
+        case direct
+        /// At a Tailscale address: every packet passes through Tailscale on
+        /// both ends, which on an iPhone or iPad costs smoothness the local
+        /// network does not. The statistics say so.
+        case tailscale
+    }
+
+    public private(set) var route: Route = .direct
+
     // MARK: - Secure tunnel
 
     private enum TunnelIdentity {
         case ready(username: String, credential: SSHCredential)
-        case needsSignIn(username: String)
+        case needsSignIn(username: String, message: String? = nil)
         case missingKey
         /// The key may be there, but the keychain would not give it up.
         case unreadableKey(String)
@@ -494,9 +797,16 @@ public final class RemoteSession: Identifiable {
             return username.isEmpty ? .needsSignIn(username: "") : .ready(username: username, credential: .key(key))
         case .password:
             let tunnelsToItself = ssh.host.trimmingCharacters(in: .whitespaces).isEmpty
-            let password = enteredTunnelCredentials?.password
-                ?? credentials.password(for: computer.id, kind: .ssh)
-                ?? (tunnelsToItself && !screenSharingPassword.isEmpty ? screenSharingPassword : nil)
+            let password: String?
+            do {
+                password = try enteredTunnelCredentials?.password
+                    ?? (isSaved ? credentials.readPassword(for: computer.id, kind: .ssh) : nil)
+                    ?? (tunnelsToItself && !screenSharingPassword.isEmpty ? screenSharingPassword : nil)
+            } catch {
+                return .needsSignIn(
+                    username: username,
+                    message: String(localized: "The saved SSH password could not be read from the keychain. \(error.localizedDescription)"))
+            }
             guard let password, !username.isEmpty else {
                 return .needsSignIn(username: username)
             }
@@ -546,11 +856,18 @@ public final class RemoteSession: Identifiable {
                 identity: ServerIdentity.serverKey(signature: request.signature, sha256: request.sha256),
                 subject: .serverKey, host: request.host, port: Int(request.port))
         }
+        configuration.sessionChoiceHandler = { [weak self] request in
+            guard let self else { return nil }
+            return await self.chooseSession(request)
+        }
         // A computer known by a certificate or key has to go on presenting
         // one. If what answers in its place offers a sign-in without, the
         // password stays here. Inside an SSH tunnel it is the SSH server's
         // key that says who is at the other end.
         configuration.requiresServerIdentity = !computer.ssh.isEnabled && isKnownByItsIdentity
+        // What the way the device is held asks for, which the computer's
+        // settings alone do not know.
+        configuration.matchClientMinimumPointSize = minimumDesktopSize
         return configuration
     }
 
@@ -571,12 +888,13 @@ public final class RemoteSession: Identifiable {
         let challenge = ServerIdentity.challenge(
             host: host, port: port, identity: identity, in: trustedServers)
         if case .storeUnreadable(let reason) = challenge.verdict {
-            identityFailure = "\(reason) \(Self.trustedComputersAdvice)"
+            identityFailure = Self.sentences(reason, Self.trustedComputersAdvice)
             return .reject
         }
         guard await decide(challenge, subject: subject) else {
-            let presented = subject == .certificate ? "certificate" : "key"
-            identityFailure = "The connection was stopped because the computer's \(presented) was not trusted."
+            identityFailure = subject == .certificate
+                ? String(localized: "The connection was stopped because the computer's certificate was not trusted.")
+                : String(localized: "The connection was stopped because the computer's key was not trusted.")
             if attemptEndedWhileAsking != nil {
                 // Nothing is left of the attempt to say so.
                 attemptEndedWhileAsking = nil
@@ -672,15 +990,63 @@ public final class RemoteSession: Identifiable {
 
     /// What can be done when the list of trusted servers cannot be read.
     /// Shown after the reason, here and in the file browser.
-    static let trustedServersAdvice = "You can start a new list under SSH Keys in Settings."
+    static let trustedServersAdvice = String(localized: "You can start a new list under SSH Keys in Settings.")
     /// The same for the list of computers trusted by a certificate or key.
-    static let trustedComputersAdvice = "You can start a new list of trusted computers under SSH Keys in Settings."
+    static let trustedComputersAdvice = String(localized: "You can start a new list of trusted computers under SSH Keys in Settings.")
+
+    /// One sentence after another. English puts a space between two, and a
+    /// language that puts nothing there, as Chinese does, says so in its
+    /// translation of this.
+    static func sentences(_ first: String, _ second: String) -> String {
+        String(localized: "\(first) \(second)", comment: "Two sentences, one after the other.")
+    }
 
     /// Continues, or stops, after the user has looked at a host key.
     public func answerHostKey(trust: Bool) {
         hostKeyPrompt = nil
         hostKeyAnswer?.resume(returning: trust)
         hostKeyAnswer = nil
+    }
+
+    // MARK: - A Mac someone else is using
+
+    /// Asks the user which session to connect to, unless they already chose
+    /// for this connection.
+    func chooseSession(_ request: VNCAppleSessionChoiceRequest) async -> VNCAppleSessionChoice? {
+        if let chosenSession { return chosenSession }
+        guard !hasEnded else { return nil }
+        let prompt = SessionChoicePrompt(consoleUserName: request.consoleUserName)
+        let choice = await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                sessionChoiceAnswer?.resume(returning: nil)
+                sessionChoiceAnswer = continuation
+                sessionChoicePrompt = prompt
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                self?.answerSessionChoice(nil)
+            }
+        }
+        chosenSession = choice
+        consoleUserBeingAsked = choice == .console && request.asksConsoleUser
+            ? request.consoleUserName ?? "" : nil
+        return choice
+    }
+
+    /// Whoever was asked to share the console didn't say yes. The Mac waits
+    /// for an answer as long as the viewer does, so this is an answer.
+    private var consoleShareDeclinedMessage: String {
+        if let name = consoleUserBeingAsked, !name.isEmpty {
+            return String(localized: "\(name) didn't share their screen.")
+        }
+        return String(localized: "The person using \(computer.displayName) didn't share their screen.")
+    }
+
+    /// Continues with the session the user chose, or stops with none.
+    public func answerSessionChoice(_ choice: VNCAppleSessionChoice?) {
+        sessionChoicePrompt = nil
+        sessionChoiceAnswer?.resume(returning: choice)
+        sessionChoiceAnswer = nil
     }
 
     private func tunnelFailed(_ error: any Error) {
@@ -696,15 +1062,15 @@ public final class RemoteSession: Identifiable {
             enteredTunnelCredentials = nil
             credentialPrompt = CredentialPrompt(
                 purpose: .secureTunnel,
-                message: "The SSH server did not accept that user name and password.",
+                message: String(localized: "The SSH server did not accept that user name and password."),
                 username: previous.isEmpty ? pendingCredentials?.username ?? "" : previous,
                 asksForUsername: true)
         case .hostKeyRejected:
             pendingCredentials = nil
-            failureMessage = "The connection was stopped because the SSH server's key was not trusted."
+            failureMessage = String(localized: "The connection was stopped because the SSH server's key was not trusted.")
         case .knownHostsUnreadable:
             pendingCredentials = nil
-            failureMessage = "\(error.localizedDescription) \(Self.trustedServersAdvice)"
+            failureMessage = Self.sentences(error.localizedDescription, Self.trustedServersAdvice)
         default:
             pendingCredentials = nil
             failureMessage = error.localizedDescription
@@ -739,7 +1105,7 @@ public final class RemoteSession: Identifiable {
                 // A sleeping Mac answers within a few seconds of the packet.
                 try await Task.sleep(for: .seconds(6))
             } catch {
-                self?.failureMessage = "The wake signal could not be sent: \(error.localizedDescription)"
+                self?.failureMessage = String(localized: "The wake signal could not be sent: \(error.localizedDescription)")
                 self?.isWaking = false
                 return
             }
@@ -753,8 +1119,10 @@ public final class RemoteSession: Identifiable {
     public func retry() {
         guard !hasEnded else { return }
         failureMessage = nil
+        chosenSession = nil
+        consoleUserBeingAsked = nil
         if engine.connectionState.canConnect, connectTask == nil {
-            if case .failed = engine.connectionState, pendingCredentials == nil {
+            if case .failed = engine.connectionState, pendingCredentials == nil, quickCredentials == nil {
                 engine.retryConnection()
             } else {
                 start()
@@ -763,6 +1131,15 @@ public final class RemoteSession: Identifiable {
     }
 
     /// Closes the connection. The session cannot be reused afterwards.
+    /// Has the session counted as a use of the app, if it is connected and
+    /// has not counted yet. Its user is closing it, or leaving the app with
+    /// it open: on a phone most sessions are left and never closed, and a
+    /// Mac app is quit with its windows open.
+    func noteUse() {
+        guard !hasCountedAsUse, !hasEnded, isConnected, let connectedAt else { return }
+        hasCountedAsUse = countsAsUse?(Date.now.timeIntervalSince(connectedAt)) ?? false
+    }
+
     public func end() {
         guard !hasEnded else { return }
         for id in Array(scopedFiles.keys) {
@@ -770,6 +1147,7 @@ public final class RemoteSession: Identifiable {
         }
         var lock: (press: [KeyTransition], release: [KeyTransition])?
         if isConnected {
+            noteUse()
             savePreviewIfWanted()
             // Nothing may stay held on the other side.
             releaseHardwareKeys()
@@ -778,7 +1156,12 @@ public final class RemoteSession: Identifiable {
             }
         }
         hasEnded = true
+        quickCredentials = nil
+        pendingCredentials = nil
+        enteredTunnelCredentials = nil
+        attemptEndedWhileAsking = nil
         answerHostKey(trust: false)
+        answerSessionChoice(nil)
         connectTask?.cancel()
         statisticsTask?.cancel()
         statisticsTask = nil
@@ -838,7 +1221,7 @@ public final class RemoteSession: Identifiable {
                 computer.username = pending.username
                 if isSaved { library.update(computer.id) { $0.username = pending.username } }
             }
-            if pending.remember {
+            if pending.remember, isSaved {
                 try? credentials.setPassword(pending.password, for: computer.id)
             }
         }
@@ -875,6 +1258,7 @@ public final class RemoteSession: Identifiable {
     public func apply(_ newSettings: ConnectionSettings) {
         let old = computer.settings
         guard newSettings != old else { return }
+        let wasInForce = settings
         computer.settings = newSettings
         if isSaved, persistsSettings {
             library.update(computer.id) { $0.settings = newSettings }
@@ -893,8 +1277,15 @@ public final class RemoteSession: Identifiable {
         // VNC server is simply asked for another size.
         let resizesInPlace = !computer.kind.isApple
         let needsReconnect = newSettings.quality != old.quality
+            // The Remote Desktop driver is told how keys go when it starts,
+            // and Windows takes its look only as a session is connected to.
+            || (computer.remoteProtocol == .rdp && newSettings.keyboardInput != old.keyboardInput)
+            || (computer.remoteProtocol == .rdp && newSettings.windowsLook != old.windowsLook)
             || (newSettings.resolution != old.resolution && !resizesInPlace)
             || newSettings.displays != old.displays
+            // The display One Display shows is chosen as the session starts.
+            || (newSettings.displays == .single && newSettings.quality != .highPerformance
+                && newSettings.preferredDisplayID != old.preferredDisplayID)
             || newSettings.colorDepth != old.colorDepth
             || newSettings.cursor != old.cursor
             || newSettings.remoteAudio != old.remoteAudio
@@ -909,7 +1300,7 @@ public final class RemoteSession: Identifiable {
         } else {
             engine.configuration.promptForLoginPasswordAtLoginWindow =
                 newSettings.offerPasswordAtLoginWindow
-            if newSettings.moreSpace != old.moreSpace {
+            if settings.moreSpace != wasInForce.moreSpace {
                 // The same connection, with a desktop of another size.
                 requestDisplaySize()
             }
@@ -918,52 +1309,133 @@ public final class RemoteSession: Identifiable {
                     requestDisplaySize()
                 } else if let size = desktopSizeAtConnect {
                     // Back to what the desktop was before it was fitted.
-                    engine.requestStandardDesktopSize(size)
+                    engine.requestStandardDesktopSize(size, scalePercent: windowsScalePercent(fitted: false))
+                }
+            } else if computer.remoteProtocol == .rdp,
+                      newSettings.windowsScale != old.windowsScale
+                        || newSettings.windowsFullResolution != old.windowsFullResolution {
+                // Windows draws at a new scale without reconnecting.
+                if newSettings.resolution == .matchWindow {
+                    requestDisplaySize()
+                } else if remoteSize.width > 0 {
+                    engine.requestStandardDesktopSize(remoteSize, scalePercent: windowsScalePercent(fitted: false))
                 }
             }
         }
     }
 
+    /// The scale to ask Windows for: the one chosen, and for a desktop that
+    /// fits the view with every pixel of the screen, as much again as the
+    /// screen has pixels to the point. Nil for a computer that is not
+    /// reached by Remote Desktop, which is never told one.
+    private func windowsScalePercent(fitted: Bool) -> Int? {
+        guard computer.remoteProtocol == .rdp else { return nil }
+        return fitted ? settings.windowsScalePercent(displayScale: lastDisplayScale) : settings.windowsScale
+    }
+
+    /// Changes the settings in force, as a session's own controls do, and
+    /// keeps each change where the setting came from: a folding phone's
+    /// answer for the way it is held, or the computer's own setting.
     public func update(_ edit: (inout ConnectionSettings) -> Void) {
-        var copy = computer.settings
-        edit(&copy)
-        apply(copy)
+        var inForce = settings
+        edit(&inForce)
+        apply(computer.settings.keeping(inForce, madeWhileHeld: devicePosture))
     }
 
     /// Adds a quick connection to the library.
+    ///
+    /// The password it was opened with is saved along with it, as it was
+    /// when a quick connection kept its password in the keychain from the
+    /// start: saving the computer is when it is wanted there.
     public func saveToLibrary() {
         guard !isSaved else { return }
         computer = library.add(computer)
         isSaved = true
         library.markConnected(computer.id)
+        if let quickCredentials {
+            try? credentials.setPassword(quickCredentials.password, for: computer.id)
+        }
     }
 
     /// Tells the remote computer how much room there is, so a desktop that
     /// follows the window can be resized to fit.
     public func viewDidResize(to size: CGSize, displayScale: CGFloat) {
         guard size.width > 1, size.height > 1 else { return }
+        let changed = size != lastViewSize || displayScale != lastDisplayScale
         lastViewSize = size
         lastDisplayScale = displayScale
-        requestDisplaySize()
+        // Only a fold is waited out. A window being resized, a phone being
+        // turned or a keyboard coming up is asked for straight away, as it
+        // always was: the engine's own short wait looks after a window being
+        // dragged through many sizes. The first size a session reports is
+        // what the desktop is made to fit, and is not held back either.
+        guard isFolding, hasAskedForDisplaySize else {
+            requestDisplaySize()
+            return
+        }
+        // The canvas reports its size at every layout, most of them of a size
+        // it has already reported.
+        if changed {
+            settleDisplaySizeRequest()
+        }
+    }
+
+    /// Asks for the current size once it has stopped changing.
+    ///
+    /// While the wait is on, the picture is still refitted locally at every
+    /// layout, so what is on the screen is the last desktop the Mac made,
+    /// scaled to the window as it is now — not a black frame.
+    private func settleDisplaySizeRequest() {
+        guard let delay = displaySizeSettler.delay(for: lastViewSize, at: CACurrentMediaTime())
+        else { return }
+        displaySizeRequest?.cancel()
+        displaySizeRequest = Task { [weak self] in
+            if delay > 0 {
+                try? await Task.sleep(for: .seconds(delay))
+            }
+            guard let self, !Task.isCancelled else { return }
+            self.displaySizeSettler.stopWaiting()
+            self.sendDisplaySizeRequest()
+        }
     }
 
     /// The size every Mac makes a desktop of, however small the view.
     private static let roomyDesktopSize = ConnectionSettings(moreSpace: true).minimumDesktopSize
 
-    /// The smallest desktop to ask a Mac for: what its settings say, unless
-    /// it has turned a desktop of that size down before.
-    private static func minimumDesktopSize(for computer: Computer) -> CGSize {
-        refusesSmallDesktops.contains(computer.id) ? roomyDesktopSize : computer.settings.minimumDesktopSize
+    /// The smallest desktop to ask a Mac for: what `settings` say, unless the
+    /// computer has turned a desktop of that size down before.
+    private static func minimumDesktopSize(
+        for computer: Computer, settings: ConnectionSettings
+    ) -> CGSize {
+        refusesSmallDesktops.contains(computer.id) ? roomyDesktopSize : settings.minimumDesktopSize
+    }
+
+    /// The smallest desktop to ask a Mac for, from the settings in force.
+    private var minimumDesktopSize: CGSize {
+        Self.minimumDesktopSize(for: computer, settings: settings)
+    }
+
+    /// Asks now, and calls off a wait on the size coming to rest. Someone who
+    /// changed the settings, or a connection being made, is not a fold going
+    /// past.
+    private func requestDisplaySize() {
+        displaySizeRequest?.cancel()
+        displaySizeRequest = nil
+        displaySizeSettler.stopWaiting()
+        sendDisplaySizeRequest()
     }
 
     /// Asks for displays that fit the view, once its size is known.
-    private func requestDisplaySize() {
+    private func sendDisplaySizeRequest() {
         guard lastViewSize.width > 1, lastViewSize.height > 1 else { return }
+        hasAskedForDisplaySize = true
+        displaySizeRequestCount += 1
+        lastRequestedViewSize = lastViewSize
         let axis = settings.displays.axis(in: lastViewSize)
         if displayAxis != axis {
             displayAxis = axis
         }
-        let minimum = Self.minimumDesktopSize(for: computer)
+        let minimum = minimumDesktopSize
         if engine.configuration.matchClientMinimumPointSize != minimum {
             engine.configuration.matchClientMinimumPointSize = minimum
         }
@@ -977,9 +1449,17 @@ public final class RemoteSession: Identifiable {
     /// The engine sends the request only to a server that has said it lets
     /// a client resize its desktop, and never to a Mac.
     private func requestStandardDesktopSize() {
-        guard !computer.kind.isApple, settings.resolution == .matchWindow,
-              let size = StandardDesktop.size(
-                fitting: lastViewSize, minimum: settings.minimumDesktopSize) else { return }
+        guard !computer.kind.isApple, settings.resolution == .matchWindow else { return }
+        if computer.remoteProtocol == .rdp {
+            // Windows may be given every pixel of the screen, and draws at
+            // the scale chosen for it.
+            guard let size = settings.windowsDesktopSize(
+                fitting: lastViewSize, displayScale: lastDisplayScale) else { return }
+            engine.requestStandardDesktopSize(size, scalePercent: windowsScalePercent(fitted: true))
+            return
+        }
+        guard let size = StandardDesktop.size(
+            fitting: lastViewSize, minimum: settings.minimumDesktopSize) else { return }
         engine.requestStandardDesktopSize(size)
     }
 
@@ -1059,6 +1539,11 @@ public final class RemoteSession: Identifiable {
     /// - Parameter point: Position in the picture, in remote pixels.
     public func pointer(buttons: PointerButtons, at point: CGPoint) {
         guard canSendInput else { return }
+        if !buttons.isEmpty {
+            // Clicking on the screen, the user is doing whatever is there
+            // themselves: an offer to log in for them is not wanted.
+            declineLoginWindowPassword()
+        }
         if !buttons.isEmpty, pointerButtonsDown.isEmpty {
             emit(keyboard.pointerButtonWillPress())
         }
@@ -1106,13 +1591,65 @@ public final class RemoteSession: Identifiable {
             momentumPhase: momentum)
     }
 
-    /// Sends whole clicks of a mouse wheel.
-    public func scrollWheel(steps: Int, at point: CGPoint) {
-        guard canSendInput, steps != 0 else { return }
-        let wire = wirePoint(point)
-        pointerHandler.handleScroll(
-            x: wire.x, y: wire.y,
-            steps: settings.naturalScrolling ? steps : -steps)
+    /// Sends one event of a notched mouse wheel in the three units a Mac's
+    /// own wheel event carries: whole lines, 16.16 fixed-point lines and
+    /// points. Positive values scroll up and left.
+    ///
+    /// A Mac replays the event as a wheel of its own, acceleration included;
+    /// it reads an RFB wheel-button click as a one-point scroll. Other
+    /// servers get one wheel click per line from the engine's fallback, and
+    /// no more than eight for one event.
+    public func scrollWheel(
+        lines: (x: Int, y: Int),
+        fixed: (x: Int, y: Int),
+        points: (x: Int, y: Int),
+        at point: CGPoint
+    ) {
+        guard canSendInput else { return }
+        let replays = engine.serverCapabilities?.supportsServerCommand(
+            AppleServerCapabilities.preciseScrollCommand) == true
+        guard let event = Self.wheelEvent(
+            lines: lines, fixed: fixed, points: points,
+            natural: settings.naturalScrolling,
+            replayedAsAWheel: replays,
+            at: wirePoint(point)) else { return }
+        engine.sendScrollEvent(event)
+    }
+
+    /// The message one event of a mouse wheel is sent as, or nil when the
+    /// wheel did not turn.
+    ///
+    /// - Parameter replayedAsAWheel: Whether the server takes a Mac's scroll
+    ///   message and makes a wheel event of its own from it. One that does
+    ///   not is sent wheel clicks, a click for each line up or down and, as
+    ///   it always was, no more than eight for one event and none sideways:
+    ///   more than that has not been tried against such a server.
+    static func wheelEvent(
+        lines: (x: Int, y: Int),
+        fixed: (x: Int, y: Int),
+        points: (x: Int, y: Int),
+        natural: Bool,
+        replayedAsAWheel: Bool,
+        at wire: (x: UInt16, y: UInt16)
+    ) -> AppleScrollEvent? {
+        var lines = lines, fixed = fixed, points = points
+        if !replayedAsAWheel {
+            let clicks = max(-8, min(8, lines.y))
+            lines = (0, clicks)
+            fixed = (0, clicks << 16)
+            points = (0, clicks * 10)
+        }
+        guard lines != (0, 0) || fixed != (0, 0) || points != (0, 0) else { return nil }
+        let sign = natural ? 1 : -1
+        return AppleScrollEvent(
+            deltaX: Int16(clamping: lines.x * sign),
+            deltaY: Int16(clamping: lines.y * sign),
+            fixedDeltaX: Int32(clamping: fixed.x * sign),
+            fixedDeltaY: Int32(clamping: fixed.y * sign),
+            pointDeltaX: Int32(clamping: points.x * sign),
+            pointDeltaY: Int32(clamping: points.y * sign),
+            x: wire.x,
+            y: wire.y)
     }
 
     /// Marks the start or end of a trackpad gesture, which lets a Mac lock
@@ -1125,6 +1662,140 @@ public final class RemoteSession: Identifiable {
 
     @ObservationIgnored private var scrollRemainder = FractionAccumulator()
     @ObservationIgnored private var pointerButtonsDown: PointerButtons = []
+
+    // MARK: - A Mac's trackpad gestures
+
+    /// How far a pinch has gone, as a factor, and how many zoom steps it has
+    /// been sent as, where it has to be sent as keys.
+    @ObservationIgnored private var pinchScale: CGFloat = 1
+    @ObservationIgnored private var pinchStepsSent = 0
+
+    /// A pinch on a trackpad: a Mac's own pinch to zoom, which zooms a map, a
+    /// photo or a page smoothly and around the pointer. Where the Mac does
+    /// not take it, it is sent as ⌘+ and ⌘−, a step for each quarter the
+    /// fingers spread or close.
+    ///
+    /// - Parameter delta: How much larger since the last, as a fraction.
+    public func magnify(by delta: CGFloat, phase: TrackpadPhase, at point: CGPoint) {
+        guard canSendInput, delta.isFinite else { return }
+        if sendsNativeGestures {
+            sendGesture(.magnify(delta, phase: phase), at: point)
+            return
+        }
+        if phase == .began {
+            pinchScale = 1
+            pinchStepsSent = 0
+        }
+        pinchScale *= max(0.01, 1 + delta)
+        let steps = Int(log(pinchScale) / log(TwoFingerGesture.zoomStep))
+        let modifier: KeyModifiers = computer.kind.isApple ? .command : .control
+        while pinchStepsSent != steps {
+            let zoomsIn = steps > pinchStepsSent
+            tap(.character(zoomsIn ? "=" : "-"), modifiers: modifier)
+            pinchStepsSent += zoomsIn ? 1 : -1
+        }
+        if phase == .ended || phase == .cancelled {
+            pinchScale = 1
+            pinchStepsSent = 0
+        }
+    }
+
+    /// Two fingers turning on a trackpad, which turns a photo or a map on a
+    /// Mac that takes it. Nothing else stands in for it.
+    public func rotate(by degrees: CGFloat, phase: TrackpadPhase, at point: CGPoint) {
+        guard canSendInput, degrees.isFinite, sendsNativeGestures else { return }
+        sendGesture(.rotate(degrees, phase: phase), at: point)
+    }
+
+    /// Looks up the word or thing under the pointer, as a three-finger tap
+    /// does on a Mac.
+    public func lookUp(at point: CGPoint) {
+        guard canSendInput, computer.kind.isApple else { return }
+        if sendsNativeGestures {
+            sendGesture(.lookUp, at: point)
+            return
+        }
+        send(Self.lookUpShortcut)
+    }
+
+    /// Three or four fingers swiping on a trackpad: Mission Control, App
+    /// Exposé, or the next space, sent as the keys for them once the swipe
+    /// is over.
+    public func swipe(
+        fingers: Int, translation: CGSize, phase: TrackpadPhase, axis: TrackpadSwipeAxis, at point: CGPoint
+    ) {
+        // Screen Sharing has no message for these: a Mac's Dock takes them
+        // from its own trackpad only. The keys for them do the same thing.
+        guard canSendInput, computer.kind.isApple else { return }
+        guard phase == .ended,
+              let direction = SwipeDirection.resolve(
+                translation: CGPoint(x: translation.width, y: translation.height)),
+              let shortcut = RemoteShortcut.macSystemGesture(for: direction) else { return }
+        send(shortcut)
+    }
+
+    /// A trackpad gesture the way a Mac's own trackpad reports it.
+    enum NativeGesture: Equatable {
+        case magnify(CGFloat, phase: TrackpadPhase)
+        case rotate(CGFloat, phase: TrackpadPhase)
+        case smartMagnify
+        case lookUp
+    }
+
+    /// Whether the Mac is sent pinches, turns and Look Up as gestures of its
+    /// own, as Apple's Screen Sharing sends them: a Mac whose server takes
+    /// Apple's input events. Others are sent the keys for the same things.
+    var sendsNativeGestures: Bool {
+        computer.kind.isApple && engine.serverCapabilities?.supportsServerCommand(
+            AppleServerCapabilities.preciseScrollCommand) == true
+    }
+
+    func sendGesture(_ gesture: NativeGesture, at point: CGPoint) {
+        let wire = wirePoint(point)
+        func phase(_ phase: TrackpadPhase) -> AppleScrollEvent.Phase {
+            switch phase {
+            case .began: .began
+            case .changed: .changed
+            case .ended: .ended
+            case .cancelled: .cancelled
+            }
+        }
+        // A pinch or a turn reaches the Mac's apps only inside a gesture
+        // series a trackpad's two fingers open, which is a scroll's: a Mac
+        // drops one sent on its own, or in a series of any other kind.
+        func series(_ kind: AppleGestureEvent.Kind) {
+            engine.sendGestureEvent(AppleGestureEvent(
+                kind: kind, sourceSubtype: .twoFingerSeries, x: wire.x, y: wire.y))
+        }
+        switch gesture {
+        case .magnify(let delta, let gesturePhase):
+            if gesturePhase == .began { series(.began) }
+            engine.sendTrackpadGesture(.magnify(
+                Double(delta), phase: phase(gesturePhase), x: wire.x, y: wire.y))
+            if gesturePhase == .ended || gesturePhase == .cancelled { series(.ended) }
+        case .rotate(let degrees, let gesturePhase):
+            if gesturePhase == .began { series(.began) }
+            engine.sendTrackpadGesture(.rotate(
+                Double(degrees), phase: phase(gesturePhase), x: wire.x, y: wire.y))
+            if gesturePhase == .ended || gesturePhase == .cancelled { series(.ended) }
+        case .smartMagnify:
+            engine.sendTrackpadGesture(.smartMagnify(x: wire.x, y: wire.y))
+        case .lookUp:
+            engine.sendTrackpadGesture(.lookUp(x: wire.x, y: wire.y))
+        }
+    }
+
+    /// A two-finger double tap: a Mac zooms in on what is under the pointer,
+    /// or back out.
+    public func smartMagnify(at point: CGPoint) {
+        guard canSendInput, sendsNativeGestures else { return }
+        sendGesture(.smartMagnify, at: point)
+    }
+
+    /// What a three-finger tap does on a Mac: looks up the word under the
+    /// pointer.
+    static let lookUpShortcut = RemoteShortcut(
+        name: String(localized: "Look Up"), modifiers: [.control, .command], key: .character("d"))
 
     // MARK: - Keyboard
 
@@ -1148,6 +1819,11 @@ public final class RemoteSession: Identifiable {
     }
 
     private func emit(_ transitions: [KeyTransition]) {
+        if transitions.contains(where: \.isDown) {
+            // Typing a password themselves, or anything else, the user has
+            // no use for an offer to log in for them.
+            declineLoginWindowPassword()
+        }
         for transition in transitions {
             if let keyCode = transition.keyCode {
                 engine.sendKeyEvent(
@@ -1165,10 +1841,21 @@ public final class RemoteSession: Identifiable {
             _ = keyboard.releaseAll()
             return false
         }
+        // QEMU's console is a keyboard plugged into the virtual machine: it
+        // takes keys and not characters, so every key goes by its place and
+        // the machine's own keyboard layout decides what it types.
+        let takesScanCodes = engine.serverTakesScanCodes
         let configuration = HardwareKeyboard.Configuration(
             remoteIsMac: remoteIsMac,
-            takesKeyCodes: engine.serverTakesKeyCodes,
-            mode: settings.keyboardInput,
+            // Remote Desktop takes keys by their place as readily as a Mac,
+            // and wants the place of every key a shortcut is made with.
+            takesKeyCodes: engine.serverTakesKeyCodes || computer.remoteProtocol == .rdp || takesScanCodes,
+            // A VNC server that does not take key codes gets the same
+            // message with one or without, and the engine tells a key
+            // pressed on a keyboard from a typed character by it. A Mac
+            // that takes them is sent them only as its mode says.
+            attachesKeyCodes: computer.remoteProtocol == .rdp || !engine.serverTakesKeyCodes,
+            mode: takesScanCodes ? .keystrokes : settings.keyboardInput,
             convention: modifierConvention)
         if keyboard.configuration != configuration {
             emit(keyboard.releaseAll())
@@ -1254,7 +1941,13 @@ public final class RemoteSession: Identifiable {
     public func type(_ text: String) {
         guard canSendInput else { return }
         let text = text.replacingOccurrences(of: "\r\n", with: "\n")
+        var previous: UInt32?
         for keysym in Keysym.keysyms(for: text) {
+            // Some servers mistype keys that arrive all at once.
+            if let previous {
+                engine.pauseBetweenTypedKeys(after: previous, before: keysym)
+            }
+            previous = keysym
             if latchedModifiers.isEmpty {
                 emit([
                     KeyTransition(keysym: keysym, isDown: true),
@@ -1286,10 +1979,42 @@ public final class RemoteSession: Identifiable {
 
     public var canTypePassword: Bool { engine.canSendLoginPassword && canSendInput }
 
-    /// Types the saved account password followed by Return.
+    /// Types the saved password into whatever has the focus on the remote
+    /// screen, and nothing more: no click first and no Return after, so it
+    /// goes where the user put the cursor and the rest is theirs to do.
     public func typePassword() {
         guard canTypePassword else { return }
+        engine.typeSavedPassword()
+    }
+
+    // MARK: - The login window
+
+    /// Whether to offer to log in to the Mac for the user: it is waiting at
+    /// its login window or its lock screen, its settings allow the offer,
+    /// the password the user signed in with is an account's, and the screen
+    /// is their own. Sharing someone else's, it is that person's password
+    /// the Mac asks for.
+    public var offersLoginWindowPassword: Bool {
+        settings.offerPasswordAtLoginWindow
+            && signedInWithAccount
+            && chosenSession != .console
+            && canTypePassword
+            && engine.loginPasswordPromptPending
+    }
+
+    /// Types the saved password at the login window and presses Return.
+    /// The engine clicks the middle of the screen first and empties the
+    /// password field, and waits for a display that is still changing size.
+    public func logInAtLoginWindow() {
+        guard offersLoginWindowPassword, engine.consumeLoginPasswordPromptRequest() else { return }
         engine.sendLoginPassword()
+    }
+
+    /// Puts the offer away. A login window the Mac goes to later is offered
+    /// again; a lock screen, on the next connection.
+    public func declineLoginWindowPassword() {
+        guard engine.loginPasswordPromptPending else { return }
+        engine.consumeLoginPasswordPromptRequest()
     }
 
     public var supportsCurtain: Bool { engine.supportsCurtainMode }
@@ -1330,7 +2055,9 @@ public final class RemoteSession: Identifiable {
         }
     }
 
-    private func sampleStatistics() async {
+    /// Takes one sample. The numbers that are rates are counted from the
+    /// sample before, so the first one has none.
+    func sampleStatistics() async {
         guard isConnected, let raw = await engine.currentStatistics() else {
             statistics = nil
             return
@@ -1339,6 +2066,11 @@ public final class RemoteSession: Identifiable {
         // The decoder's own total counts tiles, of which a picture can have
         // four: it reads as 240 frames a second on a desktop doing 60.
         let pictures = engine.videoSourceFrames.snapshot()
+        // The updates a server sends are not pictures either. A Mac sends
+        // one change of its screen as a dozen of them, and counted by those
+        // a desktop doing 50 frames a second read as 550. What was put on
+        // the screen is what the engine's layer was given.
+        let shown = engine.framebufferPresenter.presentedFrameCount
         var framesPerSecond: Double?
         if let last = lastStatisticsSample {
             let interval = now.timeIntervalSince(last.date)
@@ -1348,12 +2080,12 @@ public final class RemoteSession: Identifiable {
                     // With two displays, the rate is that of the busier one.
                     frames = VideoSourceFrameCounter.frames(from: last.pictures, to: pictures).max() ?? 0
                 } else {
-                    frames = raw.transport.framebufferUpdateCount &- last.updates
+                    frames = shown &- last.shown
                 }
                 framesPerSecond = Double(frames) / interval
             }
         }
-        lastStatisticsSample = (pictures, raw.transport.framebufferUpdateCount, now)
+        lastStatisticsSample = (pictures, shown, now)
         statistics = SessionStatistics(
             quality: activeQuality,
             remoteSize: remoteSize,
@@ -1364,7 +2096,7 @@ public final class RemoteSession: Identifiable {
             bandwidthEstimateKbps: raw.transport.bandwidthEstimateKbps,
             uptime: raw.transport.connectionUptime,
             encryption: computer.ssh.isEnabled
-                ? "SSH tunnel"
+                ? String(localized: "SSH tunnel")
                 : Self.describe(engine.negotiatedContentEncryption),
             usesHardwareDecoder: raw.usesHardwareVideoDecoder)
     }
@@ -1503,6 +2235,17 @@ public final class RemoteSession: Identifiable {
 
     // MARK: - Engine configuration
 
+    /// This device's name, for a Mac to tell the person at it who is asking.
+    private static var viewerName: String {
+        #if os(macOS)
+        let name = SCDynamicStoreCopyComputerName(nil, nil) as String? ?? ""
+        #else
+        let name = UIDevice.current.name
+        #endif
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "OpenScreens" : trimmed
+    }
+
     static func configuration(for computer: Computer) -> VNCConfiguration {
         let settings = computer.settings
         let quality: VNCConfiguration.VideoQualityMode = switch settings.quality {
@@ -1523,13 +2266,39 @@ public final class RemoteSession: Identifiable {
             enableRemoteAudio: settings.remoteAudio,
             syncVideoToRemoteAudio: settings.syncVideoToAudio,
             promptForLoginPasswordAtLoginWindow: settings.offerPasswordAtLoginWindow,
+            // The canvases host the engine's own layer for the framebuffer,
+            // so a change to the screen copies what changed and no more.
+            framebufferPresentation: .layer,
             cursorRendering: settings.cursor == .local ? .client : .server,
             remoteSystem: .automatic,
             targetFrameRate: settings.frameRate,
             reconnectionPolicy: VNCReconnectionPolicy(isEnabled: settings.reconnectAutomatically))
+        // Which of the Mac's displays One Display shows.
+        configuration.preferredDisplayID = settings.preferredDisplayID
         // What the remote Mac lists the displays it creates as.
         configuration.virtualDisplayName = "OpenScreens Display"
-        configuration.matchClientMinimumPointSize = minimumDesktopSize(for: computer)
+        // And what it calls this device when it asks whoever is at it to
+        // share their screen.
+        configuration.viewerName = viewerName
+        configuration.matchClientMinimumPointSize = minimumDesktopSize(
+            for: computer, settings: computer.settings)
+        if computer.remoteProtocol == .rdp {
+            // The session runs over Remote Desktop. A desktop that follows
+            // the window is asked for the way a VNC server's is, and the
+            // picture and pointer come as they are: there is nothing to
+            // choose about either.
+            configuration.displaySizingMode = .remoteDisplay
+            configuration.enableRemoteAudio = false
+            configuration.cursorRendering = .client
+            configuration.foreignSession = RDPSessionDriver.factory(options: RDPSessionOptions(
+                clientName: RDPClientIdentity.name,
+                keyboardLayout: RDPClientIdentity.keyboardLayout,
+                // A desktop that fits the view is asked for with its own scale.
+                scalePercent: settings.windowsScale,
+                keysByPosition: settings.keyboardInput == .keystrokes,
+                clipboard: true,
+                look: settings.windowsLook))
+        }
         return configuration
     }
 
@@ -1538,20 +2307,23 @@ public final class RemoteSession: Identifiable {
         // The engine's own wording for a plain rejection carries a result
         // code and nothing a person can act on.
         if trimmed.isEmpty || trimmed.hasPrefix("Authentication failed") {
-            return "The user name or password was not accepted."
+            return String(localized: "The user name or password was not accepted.")
         }
         return trimmed
     }
 
-    private static func describe(_ error: any Error) -> String {
+    /// - Parameter timedOut: Whether the engine gave up waiting for the
+    ///   computer, which its own words for it say in the user's language
+    ///   and so cannot be looked for in them.
+    private static func describe(_ error: any Error, timedOut: Bool) -> String {
         if let error = error as? VNCError {
             switch error {
             case .connectionFailed(let detail):
                 if detail.localizedCaseInsensitiveContains("refused") {
-                    return "The computer refused the connection. Check that Screen Sharing or its VNC server is turned on, and that the port is right."
+                    return String(localized: "The computer refused the connection. Check that Screen Sharing or its VNC server is turned on, and that the port is right.")
                 }
-                if detail.localizedCaseInsensitiveContains("timed out") {
-                    return "The computer did not answer. Check that it is awake and reachable from this network."
+                if timedOut || detail.localizedCaseInsensitiveContains("timed out") {
+                    return String(localized: "The computer did not answer. Check that it is awake and reachable from this network.")
                 }
                 return detail
             case .unsupportedFeature(let detail):
@@ -1563,7 +2335,7 @@ public final class RemoteSession: Identifiable {
         let description = error.localizedDescription
         // What a TLS library says about a handshake is not for reading.
         if description.contains("handshakeFailed") || description.contains("SSL routines") {
-            return "A protected connection to the computer could not be set up."
+            return String(localized: "A protected connection to the computer could not be set up.")
         }
         return description
     }
@@ -1575,8 +2347,21 @@ public final class RemoteSession: Identifiable {
         case .appleComCryption(_, let keyLength, let mediaSRTP):
             "AES" + (keyLength.map { "-\($0)" } ?? "") + (mediaSRTP ? " + SRTP" : "")
         // Signing in and typing are protected even then; the picture is not.
-        case .some(.none): "Screen not encrypted"
+        case .some(.none): String(localized: "Screen not encrypted")
         case nil: nil
+        }
+    }
+}
+
+extension RemoteSession.Phase {
+    /// Whether a Picture in Picture window that is up stays up: while the
+    /// session is connected or on its way back, and not once it needs the
+    /// person to answer something or has ended, which they have to come
+    /// back to the app for.
+    var keepsPictureInPicture: Bool {
+        switch self {
+        case .connected, .connecting, .reconnecting: true
+        case .idle, .awaitingCredentials, .awaitingHostKey, .awaitingSessionChoice, .failed, .ended: false
         }
     }
 }
